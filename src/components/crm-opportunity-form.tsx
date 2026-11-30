@@ -21,6 +21,7 @@ export function CrmOpportunityFormModal({
   prospects = [],
   initialProspectId = "",
   initialOwnerName = "",
+  initialStage = "lead",
   onClose,
   onSaved,
 }: {
@@ -28,12 +29,13 @@ export function CrmOpportunityFormModal({
   prospects?: ProspectOption[];
   initialProspectId?: string;
   initialOwnerName?: string;
+  initialStage?: "lead" | "opportunity";
   onClose: () => void;
   onSaved: (saved: ProspectRow) => void;
 }) {
   const [draft, setDraft] = useState<ProspectRow>(() => opportunity ? { ...opportunity } : {
     prospectId: initialProspectId,
-    salesStage: "lead",
+    salesStage: initialStage,
     status: "open",
     currency: "USD",
     ownerName: initialOwnerName,
@@ -41,7 +43,7 @@ export function CrmOpportunityFormModal({
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const stage = String(draft.salesStage || "lead");
+  const stage = String(draft.salesStage || initialStage);
   const editable = !opportunity || String(opportunity.status || "open") === "open";
 
   function update(key: string, value: string) {
@@ -73,8 +75,8 @@ export function CrmOpportunityFormModal({
   }
 
   return <Modal
-    title={opportunity ? "编辑销售机会" : "新增销售机会"}
-    description="同一客户可以创建多条线索或商机，每条机会独立推进。"
+    title={opportunity ? (stage === "opportunity" ? "编辑商机" : "编辑线索") : (initialStage === "opportunity" ? "新增商机" : "新增线索")}
+    description="每个客户可以有多条线索和商机，每条记录独立维护需求、金额和跟进。"
     widthClass="max-w-4xl"
     onClose={() => { if (!saving) onClose(); }}
     panelAs="form"

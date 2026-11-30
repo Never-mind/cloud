@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { ArrowLeft, Building2, Download, Edit3, FileUp, ListChecks, Plus, RefreshCw, Save, Trash2, UserRoundCheck, type LucideIcon } from "lucide-react";
-import { OPPORTUNITY_STATUSES, PROSPECT_STAGES, PROSPECT_STATUSES } from "@/lib/prospect";
+import { OPPORTUNITY_STATUSES, PROSPECT_STATUSES } from "@/lib/prospect";
 import { formatDisplayValue } from "@/lib/display-format";
 import { buildDetailRoute, getReturnTo } from "@/lib/client-list-navigation";
 import { broadcastMasterDataChanged } from "@/lib/workspace-events";
@@ -12,6 +12,7 @@ import { Button, IconButton, IconLink, Input, Panel, Select, Textarea } from "./
 import { confirmDialog, notify } from "./app-dialog";
 import { ProspectBaseFields, ProspectConversion, prospectJson, prospectLabel, prospectRequest, prospectStageLabel, type ProspectRow, type ProspectCapabilities } from "./prospect-forms";
 import { CrmOpportunityFormModal } from "./crm-opportunity-form";
+import { CrmOpportunityDetailModal, FollowupDueBadge } from "./crm-opportunity-detail";
 
 type Detail = { prospect: ProspectRow; opportunities: ProspectRow[]; followups: ProspectRow[]; capabilities: ProspectCapabilities };
 type Attachment = { attachmentId: string; fileName: string; fileSize: number; uploadedAt?: string | null };
@@ -34,6 +35,8 @@ function ProspectArchive({ id }: { id: string }) {
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(isCreate), [converting, setConverting] = useState(false), [followup, setFollowup] = useState(false);
   const [opportunityEditing, setOpportunityEditing] = useState<ProspectRow | null | undefined>(undefined);
+  const [newOpportunityStage, setNewOpportunityStage] = useState<"lead" | "opportunity">("lead");
+  const [viewingOpportunityId, setViewingOpportunityId] = useState("");
   const [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [activeSection, setActiveSection] = useState("basic-info");
 
@@ -136,12 +139,14 @@ function ProspectArchive({ id }: { id: string }) {
   if (!data) return <Panel className="p-10 text-center text-sm"><p role={error ? "alert" : undefined}>{error || "正在加载潜在客户档案…"}</p>{error ? <Button className="mt-4" onClick={() => void load()}>重试</Button> : null}</Panel>;
   const row = data.prospect, cap = data.capabilities, converted = row.status === "converted";
   const convertibleOpportunities = data.opportunities.filter(item => item.status === "open" && item.salesStage === "opportunity");
+  const leadCount = data.opportunities.filter(item => item.salesStage === "lead").length;
+  const opportunityCount = data.opportunities.filter(item => item.salesStage === "opportunity").length;
   const locked = busy || loading || followup;
   const childLocked = locked || editing || isCreate;
   return <Panel>
     <header className="flex flex-wrap items-center gap-3 border-b border-line-soft px-5 py-4">
       <Link className="inline-flex h-9 w-9 items-center justify-center rounded border border-line bg-white text-ink-2 hover:border-primary hover:text-primary" href={back} onClick={goBack} aria-label="返回潜在客户" title="返回潜在客户"><ArrowLeft size={17} /></Link>
-      <div className="min-w-0"><div className="flex flex-wrap items-center gap-3"><h1 className="text-xl font-medium text-ink">{isCreate ? "新建潜在客户" : row.name}</h1>{!isCreate ? <span className="inline-flex rounded bg-info-soft px-2 py-1 text-xs text-primary">{data.opportunities.length} 条销售机会</span> : null}</div><p className="mt-1 text-xs text-ink-3">{isCreate ? "新建档案" : `客户主档 · 负责人：${row.ownerName || "—"}`}</p></div>
+      <div className="min-w-0"><div className="flex flex-wrap items-center gap-3"><h1 className="text-xl font-medium text-ink">{isCreate ? "新建潜在客户" : row.name}</h1>{!isCreate ? <span className="inline-flex rounded bg-info-soft px-2 py-1 text-xs text-primary">{leadCount} 条线索 · {opportunityCount} 个商机</span> : null}</div><p className="mt-1 text-xs text-ink-3">{isCreate ? "新建档案" : `客户主档 · 负责人：${row.ownerName || "—"}`}</p></div>
       <div className="ml-auto flex flex-wrap items-center gap-2">
         {!isCreate ? <div className="mr-2 text-xs text-ink-3"><span>创建 {formatDisplayValue(row.createdAt, "datetime")}</span><span className="ml-3">更新 {formatDisplayValue(row.updatedAt, "datetime")}</span></div> : null}
         {editing ? <><Button disabled={locked} onClick={cancelEditing}>取消</Button><Button tone="primary" type="submit" form="prospect-master-form" disabled={locked}><Save size={15} />{busy ? "保存中…" : "保存"}</Button></> : <>
@@ -163,21 +168,33 @@ function ProspectArchive({ id }: { id: string }) {
         <ProspectBaseFields draft={draft} editing={editing && !busy} onChange={(key, value) => setDraft(previous => ({ ...previous, [key]: value }))} />
       </form>
     </ArchiveSection>
-    <ArchiveSection id="opportunities" title={`销售机会（${data.opportunities.length}）`} icon={ListChecks} action={!isCreate && cap.create ? <Button disabled={childLocked} onClick={() => setOpportunityEditing(null)}><Plus size={15} />新增销售机会</Button> : undefined}>
-      <div className="overflow-x-auto border border-line-soft"><table className="w-full text-left text-sm" aria-label="当前客户的销售机会"><thead className="bg-surface-2 text-ink-2"><tr>{["销售机会","阶段","状态","负责人","预计金额","预计签约","下次跟进","操作"].map(label=><th className="whitespace-nowrap px-4 py-3 font-medium" key={label}>{label}</th>)}</tr></thead><tbody>
-        {data.opportunities.map(item=><tr className="border-t border-line-soft" key={String(item.id)}>
-          <td className="min-w-56 px-4 py-3"><div className="font-medium">{String(item.name)}</div><div className="mt-1 max-w-xl truncate text-xs text-ink-3">{String(item.needSummary||"暂无需求说明")}</div></td>
-          <td className="whitespace-nowrap px-4 py-3"><span className="rounded bg-info-soft px-2 py-1 text-xs text-primary">{prospectStageLabel(item.salesStage)}</span></td>
-          <td className="whitespace-nowrap px-4 py-3"><OpportunityStatus status={item.status}/></td>
-          <td className="whitespace-nowrap px-4 py-3">{String(item.ownerName||"—")}</td>
-          <td className="whitespace-nowrap px-4 py-3">{item.expectedAmount==null?"—":`${String(item.currency||"USD")} ${Number(item.expectedAmount).toLocaleString()}`}</td>
-          <td className="whitespace-nowrap px-4 py-3">{String(item.expectedCloseDate||"—")}</td>
-          <td className="whitespace-nowrap px-4 py-3">{String(item.nextFollowUpDate||"—")}</td>
-          <td className="whitespace-nowrap px-4 py-3"><div className="flex gap-2"><Button size="sm" disabled={childLocked} onClick={()=>setOpportunityEditing(item)}>{item.status==="open"?"编辑 / 推进":"查看"}</Button>{cap.delete && item.status!=="won"?<IconButton disabled={childLocked} label="删除销售机会" tone="danger" icon={<Trash2 size={15}/>} onClick={()=>void removeOpportunity(item)}/>:null}</div></td>
-        </tr>)}
-        {!data.opportunities.length?<tr><td colSpan={8} className="p-8 text-center text-ink-3">暂无销售机会，同一个客户可以新增多条线索或商机。</td></tr>:null}
-      </tbody></table></div>
-      {opportunityEditing!==undefined?<CrmOpportunityFormModal opportunity={opportunityEditing} prospects={[{id:String(row.id),name:String(row.name),ownerName:String(row.ownerName||"")}]} initialProspectId={String(row.id)} initialOwnerName={String(row.ownerName||"")} onClose={()=>setOpportunityEditing(undefined)} onSaved={()=>{setOpportunityEditing(undefined);setNotice("销售机会已保存");void load();}}/>:null}
+    <ArchiveSection id="opportunities" title={`销售机会（${data.opportunities.length}）`} icon={ListChecks} action={!isCreate && cap.create ? <div className="flex gap-2"><Button disabled={childLocked} onClick={() => { setNewOpportunityStage("lead"); setOpportunityEditing(null); }}><Plus size={15}/>新增线索</Button><Button tone="primary" disabled={childLocked} onClick={() => { setNewOpportunityStage("opportunity"); setOpportunityEditing(null); }}><Plus size={15}/>新增商机</Button></div> : undefined}>
+      <div className="grid gap-4 xl:grid-cols-2">
+        <OpportunityGroup
+          title="线索列表"
+          description="已有联系人和初步需求，尚未形成明确报价与签约计划"
+          items={data.opportunities.filter(item=>item.salesStage==="lead")}
+          kind="lead"
+          disabled={childLocked}
+          canDelete={cap.delete}
+          onView={item=>setViewingOpportunityId(String(item.id))}
+          onEdit={item=>{setNewOpportunityStage("lead");setOpportunityEditing(item);}}
+          onDelete={item=>void removeOpportunity(item)}
+        />
+        <OpportunityGroup
+          title="商机列表"
+          description="已明确规模、金额与预计签约日期，进入重点推进阶段"
+          items={data.opportunities.filter(item=>item.salesStage==="opportunity")}
+          kind="opportunity"
+          disabled={childLocked}
+          canDelete={cap.delete}
+          onView={item=>setViewingOpportunityId(String(item.id))}
+          onEdit={item=>{setNewOpportunityStage("opportunity");setOpportunityEditing(item);}}
+          onDelete={item=>void removeOpportunity(item)}
+        />
+      </div>
+      {opportunityEditing!==undefined?<CrmOpportunityFormModal opportunity={opportunityEditing} prospects={[{id:String(row.id),name:String(row.name),ownerName:String(row.ownerName||"")}]} initialProspectId={String(row.id)} initialOwnerName={String(row.ownerName||"")} initialStage={opportunityEditing ? (String(opportunityEditing.salesStage)==="opportunity" ? "opportunity" : "lead") : newOpportunityStage} onClose={()=>setOpportunityEditing(undefined)} onSaved={()=>{setOpportunityEditing(undefined);setNotice("销售机会已保存");void load();}}/>:null}
+      {viewingOpportunityId?<CrmOpportunityDetailModal opportunityId={viewingOpportunityId} onClose={()=>setViewingOpportunityId("")} onChanged={()=>void load()} onEdit={item=>{setViewingOpportunityId("");setNewOpportunityStage(String(item.salesStage)==="opportunity"?"opportunity":"lead");setOpportunityEditing(item);}}/>:null}
     </ArchiveSection>
     <ArchiveSection id="followups" title={`跟进记录（${data.followups.length}）`} icon={ListChecks} action={!isCreate && cap.update && data.opportunities.some(item=>item.status==="open") ? <Button disabled={childLocked} onClick={() => setFollowup(true)}><Plus size={15} />新增跟进</Button> : undefined}>
       {isCreate || editing ? <p className="mb-3 text-xs text-ink-3">请先保存客户资料，再添加销售机会和跟进记录。</p> : null}
@@ -200,6 +217,62 @@ function ProspectArchive({ id }: { id: string }) {
 
 function ArchiveSection({ id, title, icon: Icon, children, action }: { id: string; title: string; icon: LucideIcon; children: ReactNode; action?: ReactNode }) {
   return <section id={id} className="scroll-mt-20 border-t border-line-soft p-5"><div className="mb-4 flex flex-wrap items-center gap-2 border-b border-line-soft pb-3 text-primary"><Icon size={17} /><h2 className="text-base font-medium text-ink">{title}</h2>{action ? <div className="ml-auto">{action}</div> : null}</div>{children}</section>;
+}
+
+function OpportunityGroup({
+  title,
+  description,
+  items,
+  kind,
+  disabled,
+  canDelete,
+  onView,
+  onEdit,
+  onDelete,
+}: {
+  title: string;
+  description: string;
+  items: ProspectRow[];
+  kind: "lead" | "opportunity";
+  disabled: boolean;
+  canDelete: boolean;
+  onView: (item: ProspectRow) => void;
+  onEdit: (item: ProspectRow) => void;
+  onDelete: (item: ProspectRow) => void;
+}) {
+  return <div className="rounded border border-line-soft bg-white">
+    <div className="border-b border-line-soft px-4 py-3">
+      <div className="flex items-center gap-2"><span className={`h-2.5 w-2.5 rounded-full ${kind === "lead" ? "bg-primary" : "bg-warning"}`}/><div className="font-medium">{title}</div><span className="rounded bg-surface-2 px-2 py-0.5 text-xs text-ink-3">{items.length}</span></div>
+      <p className="mt-1 text-xs text-ink-3">{description}</p>
+    </div>
+    <div className="divide-y divide-line-soft">
+      {items.map(item => <div className="p-4" key={String(item.id)}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <button className="text-left font-medium text-primary hover:underline" type="button" onClick={() => onView(item)}>{String(item.name)}</button>
+          <OpportunityStatus status={item.status}/>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-ink-3">
+          <span>负责人：{String(item.ownerName || "—")}</span>
+          <span>联系人：{String(item.contactName || "—")}</span>
+          <span>机会编号：{String(item.opportunityNo || "—")}</span>
+        </div>
+        {kind === "opportunity" ? <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs">
+          <span>预计金额：<b className="font-medium text-ink">{item.expectedAmount == null ? "—" : `${String(item.currency || "USD")} ${Number(item.expectedAmount).toLocaleString()}`}</b></span>
+          <span>预计签约：<b className="font-medium text-ink">{String(item.expectedCloseDate || "—")}</b></span>
+          <span>规模：{String(item.expectedScale || "—")}</span>
+        </div> : <p className="mt-2 line-clamp-2 text-xs leading-5 text-ink-3">{String(item.needSummary || "暂无需求说明")}</p>}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs text-ink-3">下次跟进<FollowupDueBadge value={item.nextFollowUpDate}/></div>
+          <div className="flex gap-2">
+            <Button size="sm" disabled={disabled} onClick={() => onView(item)}>详情 / 跟进</Button>
+            <Button size="sm" disabled={disabled} onClick={() => onEdit(item)}>{item.status === "open" ? "编辑 / 推进" : "查看"}</Button>
+            {canDelete && item.status !== "won" ? <IconButton disabled={disabled} label={`删除${kind === "lead" ? "线索" : "商机"}`} tone="danger" icon={<Trash2 size={15}/>} onClick={() => onDelete(item)}/> : null}
+          </div>
+        </div>
+      </div>)}
+      {!items.length ? <div className="p-8 text-center text-sm text-ink-3">暂无{kind === "lead" ? "线索" : "商机"}，可点击右上角新增。</div> : null}
+    </div>
+  </div>;
 }
 
 function ProspectStatus({ status }: { status: unknown }) {

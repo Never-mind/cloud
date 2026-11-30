@@ -152,7 +152,6 @@ export function CrmHomeSalesPipeline() {
         </div>
         <div className="mt-4 flex flex-wrap gap-2 text-xs">
           <Link className="text-primary" href="/prospects">查看潜在客户 →</Link>
-          <Link className="text-primary" href="/prospects/opportunities">查看销售机会 →</Link>
           <Link className="text-primary" href="/po/settlement-projects">查看正式项目 →</Link>
         </div>
       </div>

@@ -6,7 +6,7 @@ type Context = { params: Promise<{ id: string }> };
 
 export async function GET(request: NextRequest, { params }: Context) {
   try {
-    await requireProspectAccess(request, "view", undefined, "crm-opportunities");
+    await requireProspectAccess(request, "view");
     return NextResponse.json(await getCrmOpportunity((await params).id));
   } catch (error) {
     return prospectErrorResponse(error);
@@ -15,7 +15,7 @@ export async function GET(request: NextRequest, { params }: Context) {
 
 export async function PUT(request: NextRequest, { params }: Context) {
   try {
-    const { actor } = await requireProspectAccess(request, "update", undefined, "crm-opportunities");
+    const { actor } = await requireProspectAccess(request, "update");
     return NextResponse.json(await saveCrmOpportunity((await params).id, await request.json(), actor));
   } catch (error) {
     return prospectErrorResponse(error);
@@ -24,7 +24,7 @@ export async function PUT(request: NextRequest, { params }: Context) {
 
 export async function DELETE(request: NextRequest, { params }: Context) {
   try {
-    const { actor } = await requireProspectAccess(request, "delete", undefined, "crm-opportunities");
+    const { actor } = await requireProspectAccess(request, "delete");
     return NextResponse.json(await deleteCrmOpportunity((await params).id, actor));
   } catch (error) {
     return prospectErrorResponse(error);

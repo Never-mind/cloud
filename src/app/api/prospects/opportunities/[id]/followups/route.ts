@@ -6,7 +6,7 @@ type Context = { params: Promise<{ id: string }> };
 
 export async function POST(request: NextRequest, { params }: Context) {
   try {
-    const { actor } = await requireProspectAccess(request, "update", undefined, "crm-opportunities");
+    const { actor } = await requireProspectAccess(request, "update");
     return NextResponse.json(await addCrmOpportunityFollowup((await params).id, await request.json(), actor), { status: 201 });
   } catch (error) {
     return prospectErrorResponse(error);
