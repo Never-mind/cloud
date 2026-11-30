@@ -34,3 +34,7 @@
 ## 当前状态
 
 已完成：本地迁移、类型检查、22 项相关测试、生产构建和浏览器验证均通过。
+
+提交：`8c7c10e feat: add procurement CRM pipeline and conversion funnel`
+
+分支已同步到 GitHub 和 CodeHub：`codex/crm-procurement-v1`。
