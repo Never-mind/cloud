@@ -11,6 +11,7 @@ import {
 import { ProspectError } from "./prospect-service";
 
 const opportunitySelect = `SELECT o.*,
+  (SELECT COUNT(*) FROM merge_common_prospect_followups f WHERE f.opportunityId=o.id) AS followupCount,
   DATE_FORMAT(o.expectedCloseDate,'%Y-%m-%d') AS expectedCloseDate,
   DATE_FORMAT(o.lastFollowUpDate,'%Y-%m-%d') AS lastFollowUpDate,
   DATE_FORMAT(o.nextFollowUpDate,'%Y-%m-%d') AS nextFollowUpDate,
@@ -124,7 +125,7 @@ export async function listCrmOpportunities(params: URLSearchParams) {
     }
   }
   const where = filters.join(" AND ");
-  const [items, counts, stageCounts] = await Promise.all([
+  const [items, counts, stageCounts, summaryRows, amountRows] = await Promise.all([
     queryRowsRaw(
       `${opportunitySelect} WHERE ${where} ORDER BY o.updatedAt DESC,o.internalId DESC LIMIT :limit OFFSET :offset`,
       { ...values, limit: pageSize, offset: (page - 1) * pageSize },
@@ -143,14 +144,46 @@ export async function listCrmOpportunities(params: URLSearchParams) {
         GROUP BY salesStage`,
       { businessLine: CRM_BUSINESS_LINE },
     ),
+    queryRowsRaw<Row>(
+      `SELECT
+          SUM(o.status='open' AND o.salesStage='lead') AS openLeads,
+          SUM(o.status='open' AND o.salesStage='opportunity') AS openOpportunities,
+          SUM(o.status='open' AND o.nextFollowUpDate<CURDATE()) AS overdue,
+          SUM(o.status='open' AND o.nextFollowUpDate=CURDATE()) AS dueToday
+         FROM merge_common_crm_opportunities o
+         JOIN merge_common_prospects p ON p.id=o.prospectId
+        WHERE ${where}`,
+      values,
+    ),
+    queryRowsRaw<Row>(
+      `SELECT o.currency,SUM(o.expectedAmount) AS total
+         FROM merge_common_crm_opportunities o
+         JOIN merge_common_prospects p ON p.id=o.prospectId
+        WHERE ${where} AND o.status='open' AND o.salesStage='opportunity'
+        GROUP BY o.currency`,
+      values,
+    ),
   ]);
   const stageTotals: Record<string, number> = { named: 0, lead: 0, opportunity: 0 };
   for (const row of stageCounts) stageTotals[String(row.salesStage)] = Number(row.total ?? 0);
-  return { items, total: Number(counts[0]?.total ?? 0), page, pageSize, stageCounts: stageTotals };
+  return {
+    items,
+    total: Number(counts[0]?.total ?? 0),
+    page,
+    pageSize,
+    stageCounts: stageTotals,
+    summary: {
+      openLeads: Number(summaryRows[0]?.openLeads ?? 0),
+      openOpportunities: Number(summaryRows[0]?.openOpportunities ?? 0),
+      overdue: Number(summaryRows[0]?.overdue ?? 0),
+      dueToday: Number(summaryRows[0]?.dueToday ?? 0),
+      amounts: amountRows.map(row => ({ currency: String(row.currency ?? "USD"), total: Number(row.total ?? 0) })),
+    },
+  };
 }
 
 export async function getCrmOpportunity(id: string) {
-  const [rows, followups] = await Promise.all([
+  const [rows, followups, stageEvents] = await Promise.all([
     queryRowsRaw(`${opportunitySelect} WHERE o.id=:id`, { id }),
     queryRowsRaw(
       `SELECT *,DATE_FORMAT(followedOn,'%Y-%m-%d') followedOn,
@@ -160,9 +193,18 @@ export async function getCrmOpportunity(id: string) {
         ORDER BY followedOn DESC,internalId DESC`,
       { id },
     ),
+    queryRowsRaw(
+      `SELECT fromStage,toStage,eventSource,reason,
+              DATE_FORMAT(occurredAt,'%Y-%m-%d %H:%i') AS occurredAt,
+              changedByName
+         FROM merge_common_crm_stage_events
+        WHERE opportunityId=:id
+        ORDER BY occurredAt ASC,internalId ASC`,
+      { id },
+    ),
   ]);
   if (!rows[0]) throw new ProspectError("销售机会不存在", 404);
-  return { opportunity: rows[0], followups };
+  return { opportunity: rows[0], followups, stageEvents };
 }
 
 export async function saveCrmOpportunity(id: string | null, input: Row, actor: OperationActor) {
@@ -185,6 +227,9 @@ export async function saveCrmOpportunity(id: string | null, input: Row, actor: O
       if (existing.status === "open" && values.status === "lost" && values.salesStage === "named") {
         throw new ProspectError("名单客户没有需要终止的销售机会");
       }
+      if (existing.status === "open" && values.status === "lost" && !values.lostReason) {
+        throw new ProspectError("请填写销售机会终止原因");
+      }
       await executeInTransaction(
         connection,
         `UPDATE merge_common_crm_opportunities
@@ -203,7 +248,12 @@ export async function saveCrmOpportunity(id: string | null, input: Row, actor: O
         },
       );
       if (stageChanged) await recordStageEvent(connection, actor, existing, String(values.salesStage));
-      await audit(connection, actor, id, "update", { prospectId: prospect.id, salesStage: values.salesStage });
+      await audit(connection, actor, id, "update", {
+        prospectId: prospect.id,
+        salesStage: values.salesStage,
+        status: values.status,
+        lostReason: values.lostReason,
+      });
     } else {
       const prospectId = String(input.prospectId ?? "").trim();
       if (!prospectId) throw new ProspectError("请选择所属客户");

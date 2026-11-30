@@ -8,7 +8,7 @@ vi.mock("./db", () => ({
   withTransaction: mocks.transaction,
 }));
 
-import { deleteCrmOpportunity, saveCrmOpportunity } from "./crm-opportunity-service";
+import { deleteCrmOpportunity, listCrmOpportunities, saveCrmOpportunity } from "./crm-opportunity-service";
 
 const actor = { userId: "u1", displayName: "王超", email: "wang@example.com" };
 const account = { id: "p1", name: "客户A", ownerName: "王超", customerId: null, status: "following", businessLine: "procurement" };
@@ -110,5 +110,42 @@ describe("多销售机会", () => {
       currency: "USD",
     }, actor)).rejects.toThrow("签约并转客户");
     expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it("终止销售机会必须填写原因", async () => {
+    const existing = { id: "o1", prospectId: "p1", name: "集采一期", salesStage: "lead", status: "open", version: 2 };
+    mocks.query
+      .mockResolvedValueOnce([existing])
+      .mockResolvedValueOnce([account]);
+    await expect(saveCrmOpportunity("o1", {
+      prospectId: "p1",
+      version: 2,
+      name: "集采一期",
+      salesStage: "lead",
+      status: "lost",
+      contactName: "张三",
+      contactPhone: "123",
+      needSummary: "采购服务器",
+      nextFollowUpDate: "2026-12-10",
+      currency: "USD",
+    }, actor)).rejects.toThrow("终止原因");
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it("列表返回线索、商机、逾期和分币种金额汇总", async () => {
+    mocks.query
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ total: 0 }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ openLeads: 2, openOpportunities: 1, overdue: 1, dueToday: 0 }])
+      .mockResolvedValueOnce([{ currency: "USD", total: 120000 }]);
+    const result = await listCrmOpportunities(new URLSearchParams());
+    expect(result.summary).toEqual({
+      openLeads: 2,
+      openOpportunities: 1,
+      overdue: 1,
+      dueToday: 0,
+      amounts: [{ currency: "USD", total: 120000 }],
+    });
   });
 });

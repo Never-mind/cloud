@@ -27,7 +27,7 @@ export const PROSPECT_FIELDS = [
 export const OPPORTUNITY_FIELDS = [
   "name", "source", "ownerName", "salesStage", "status", "contactName",
   "contactPhone", "contactEmail", "needSummary", "expectedScale",
-  "expectedAmount", "currency", "expectedCloseDate", "nextFollowUpDate",
+  "expectedAmount", "currency", "expectedCloseDate", "nextFollowUpDate", "lostReason",
 ] as const;
 export function identityKey(value: unknown) { return String(value ?? "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, ""); }
 export function validProspectDate(value: unknown) {
@@ -74,7 +74,7 @@ export function normalizeCrmOpportunity(input: Record<string, unknown>): Prospec
   const values: ProspectValues = {};
   for (const key of OPPORTUNITY_FIELDS) {
     const value = String(input[key] ?? "").trim();
-    const limit = key === "needSummary" ? 10000 : ["contactPhone"].includes(key) ? 100 : 255;
+    const limit = key === "needSummary" ? 10000 : key === "lostReason" ? 500 : ["contactPhone"].includes(key) ? 100 : 255;
     if (value.length > limit) throw new Error(`${key}内容过长`);
     values[key] = value || null;
   }
@@ -84,6 +84,7 @@ export function normalizeCrmOpportunity(input: Record<string, unknown>): Prospec
   if (!isProspectStage(values.salesStage)) throw new Error("销售阶段只能选择名单、线索或商机");
   values.status ||= "open";
   if (!OPPORTUNITY_STATUSES.some(status => status.value === values.status)) throw new Error("销售机会状态无效");
+  if (values.status === "lost" && !values.lostReason) throw new Error("请填写销售机会终止原因");
   const expectedAmount = String(input.expectedAmount ?? "").trim();
   if (expectedAmount) {
     const amount = Number(expectedAmount);

@@ -28,6 +28,10 @@ async function main() {
       (await queryRowsRaw<{ Field: string }>("SHOW COLUMNS FROM merge_common_crm_stage_events")).map((column) => String(column.Field)),
     );
     if (!eventColumns.has("opportunityId")) statements.push("ALTER TABLE merge_common_crm_stage_events ADD COLUMN opportunityId VARCHAR(64) NULL COMMENT '所属销售机会' AFTER prospectId");
+    const opportunityColumns = new Set(
+      (await queryRowsRaw<{ Field: string }>("SHOW COLUMNS FROM merge_common_crm_opportunities")).map((column) => String(column.Field)),
+    );
+    if (!opportunityColumns.has("lostReason")) statements.push("ALTER TABLE merge_common_crm_opportunities ADD COLUMN lostReason VARCHAR(500) NULL COMMENT '机会终止原因' AFTER lostAt");
     const columns = await queryRowsRaw("SHOW COLUMNS FROM merge_common_customers LIKE 'paymentTermDays'");
     if (!columns.length) statements.push("ALTER TABLE merge_common_customers ADD COLUMN paymentTermDays INT NULL COMMENT '默认开票账期天数，空值按30天'");
     const indexes = new Set((await queryRowsRaw<{ Key_name: string }>("SHOW INDEX FROM merge_common_prospects")).map((row) => String(row.Key_name)));

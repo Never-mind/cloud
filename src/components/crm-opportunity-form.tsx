@@ -147,6 +147,9 @@ export function CrmOpportunityFormModal({
           {OPPORTUNITY_STATUSES.map(item => <option key={item.value} value={item.value} disabled={(item.value === "won" && !opportunity.customerId) || (item.value === "won" && stage !== "opportunity")}>{item.label}{item.value === "won" && !opportunity.customerId ? "（请先转客户）" : ""}</option>)}
         </Select>
       </label> : null}
+      {opportunity && draft.status === "lost" ? <label className="block md:col-span-2 lg:col-span-3"><span className="mb-1.5 block text-xs text-ink-2">终止原因<span className="ml-1 text-danger">*</span></span>
+        <Textarea className="w-full" rows={2} required maxLength={500} value={String(draft.lostReason || "")} onChange={event => update("lostReason", event.target.value)} placeholder="例如：客户预算取消、项目延期、竞争对手中标" />
+      </label> : null}
     </fieldset>
   </Modal>;
 }

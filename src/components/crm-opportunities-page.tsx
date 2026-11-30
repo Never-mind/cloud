@@ -11,11 +11,19 @@ import { Button, Input, Panel, Select } from "./ui";
 import { PaginationBar } from "./pagination-bar";
 import { prospectRequest, type ProspectRow } from "./prospect-forms";
 import { CrmOpportunityFormModal } from "./crm-opportunity-form";
+import { CrmOpportunityDetailModal, FollowupDueBadge } from "./crm-opportunity-detail";
 
 type OpportunityList = {
   items: ProspectRow[];
   total: number;
   stageCounts: Record<string, number>;
+  summary: {
+    openLeads: number;
+    openOpportunities: number;
+    overdue: number;
+    dueToday: number;
+    amounts: Array<{ currency: string; total: number }>;
+  };
 };
 
 type ProspectOption = { id: string; name: string; shortName?: string | null; ownerName?: string | null };
@@ -35,9 +43,15 @@ export function CrmOpportunitiesPage() {
   const [activeQuery, setActiveQuery] = useState({ stage, status, keyword });
   const [page, setPage] = useState(() => getPositiveNumber(params.get("page"), 1));
   const [pageSize, setPageSize] = useState(() => getPositiveNumber(params.get("pageSize"), 20));
-  const [data, setData] = useState<OpportunityList>({ items: [], total: 0, stageCounts: { named: 0, lead: 0, opportunity: 0 } });
+  const [data, setData] = useState<OpportunityList>({
+    items: [],
+    total: 0,
+    stageCounts: { named: 0, lead: 0, opportunity: 0 },
+    summary: { openLeads: 0, openOpportunities: 0, overdue: 0, dueToday: 0, amounts: [] },
+  });
   const [prospects, setProspects] = useState<ProspectOption[]>([]);
   const [editing, setEditing] = useState<ProspectRow | null | undefined>(undefined);
+  const [viewingId, setViewingId] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -85,7 +99,7 @@ export function CrmOpportunitiesPage() {
       ["customerName", "客户名称"], ["opportunityNo", "机会编号"], ["name", "销售机会"],
       ["salesStage", "阶段"], ["status", "状态"], ["ownerName", "负责人"],
       ["expectedAmount", "预计金额"], ["currency", "币种"], ["expectedCloseDate", "预计签约"],
-      ["lastFollowUpDate", "最近跟进"], ["nextFollowUpDate", "下次跟进"], ["needSummary", "需求"],
+      ["lastFollowUpDate", "最近跟进"], ["nextFollowUpDate", "下次跟进"], ["lostReason", "终止原因"], ["needSummary", "需求"],
     ];
     const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
     const content = [columns.map(([, label]) => escape(label)).join(","), ...data.items.map(item => columns.map(([key]) => escape(item[key])).join(","))].join("\r\n");
@@ -111,6 +125,16 @@ export function CrmOpportunitiesPage() {
       </div>
     </div>
     {error ? <p className="rounded border border-danger-border bg-danger-soft p-3 text-sm text-danger" role="alert">{error}</p> : null}
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <SummaryCard label="跟进中线索" value={String(data.summary.openLeads)} description="独立销售机会数" />
+      <SummaryCard label="跟进中商机" value={String(data.summary.openOpportunities)} description="可继续推进或签约" />
+      <SummaryCard label="今日应跟进" value={String(data.summary.dueToday)} description="到期机会" tone={data.summary.dueToday ? "warning" : "default"} />
+      <SummaryCard label="已逾期跟进" value={String(data.summary.overdue)} description="需要优先处理" tone={data.summary.overdue ? "danger" : "default"} />
+    </div>
+    <div className="rounded border border-line-soft bg-white p-3">
+      <div className="text-xs text-ink-3">开放商机预计金额</div>
+      <div className="mt-1 flex flex-wrap gap-5">{data.summary.amounts.length ? data.summary.amounts.map(item => <span className="font-medium tabular-nums" key={item.currency}>{item.currency} {item.total.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>) : <span className="text-sm text-ink-3">暂无商机金额</span>}</div>
+    </div>
     <Panel>
       <div className="flex flex-wrap items-center gap-2 border-b border-line-soft p-3">
         {stages.map(item => <Button key={item.value || "all"} tone={activeQuery.stage === item.value ? "primary" : "default"} onClick={() => applyStage(item.value)}>
@@ -143,15 +167,16 @@ export function CrmOpportunitiesPage() {
                 <Link className="font-medium text-primary" href={`/prospects/${encodeURIComponent(String(item.prospectId))}`}>{String(item.customerName || item.prospectName || "—")}</Link>
                 <div className="mt-1 text-xs text-ink-3">{String(item.opportunityNo || "")}</div>
               </td>
-              <td className="min-w-52 px-4 py-3"><div className="font-medium">{String(item.name || "—")}</div><div className="mt-1 max-w-xl truncate text-xs text-ink-3">{String(item.needSummary || "—")}</div></td>
+              <td className="min-w-52 px-4 py-3"><button className="text-left font-medium text-primary hover:underline" onClick={() => setViewingId(String(item.id))} type="button">{String(item.name || "—")}</button><div className="mt-1 max-w-xl truncate text-xs text-ink-3">{String(item.needSummary || "—")}</div></td>
               <td className="whitespace-nowrap px-4 py-3"><StageBadge stage={item.salesStage} /></td>
               <td className="whitespace-nowrap px-4 py-3"><StatusBadge status={item.status} /></td>
               <td className="whitespace-nowrap px-4 py-3">{String(item.ownerName || "—")}</td>
               <td className="whitespace-nowrap px-4 py-3">{item.expectedAmount == null ? "—" : `${item.currency || "USD"} ${Number(item.expectedAmount).toLocaleString()}`}</td>
               <td className="whitespace-nowrap px-4 py-3">{String(item.expectedCloseDate || "—")}</td>
               <td className="whitespace-nowrap px-4 py-3">{String(item.lastFollowUpDate || "—")}</td>
-              <td className="whitespace-nowrap px-4 py-3">{String(item.nextFollowUpDate || "—")}</td>
+              <td className="whitespace-nowrap px-4 py-3"><FollowupDueBadge value={item.nextFollowUpDate}/></td>
               <td className="whitespace-nowrap px-4 py-3"><div className="flex gap-2">
+                <Button size="sm" onClick={() => setViewingId(String(item.id))}>详情 / 跟进</Button>
                 <Button size="sm" onClick={() => setEditing(item)}>{item.status === "open" ? "编辑 / 推进" : "查看"}</Button>
                 <Link className="inline-flex h-8 items-center text-xs text-primary" href={`/prospects/${encodeURIComponent(String(item.prospectId))}#opportunities`}>客户档案</Link>
               </div></td>
@@ -169,7 +194,18 @@ export function CrmOpportunitiesPage() {
       onClose={() => setEditing(undefined)}
       onSaved={() => { setEditing(undefined); setRevision(value => value + 1); }}
     /> : null}
+    {viewingId ? <CrmOpportunityDetailModal
+      opportunityId={viewingId}
+      onClose={() => setViewingId("")}
+      onChanged={() => setRevision(value => value + 1)}
+      onEdit={opportunity => { setViewingId(""); setEditing(opportunity); }}
+    /> : null}
   </div>;
+}
+
+function SummaryCard({ label, value, description, tone = "default" }: { label: string; value: string; description: string; tone?: "default" | "warning" | "danger" }) {
+  const classes = tone === "danger" ? "border-danger-border bg-danger-soft" : tone === "warning" ? "border-warning-border bg-warning-soft" : "border-line-soft bg-white";
+  return <div className={`rounded border p-3 ${classes}`}><div className="text-xs text-ink-3">{label}</div><div className="mt-1 text-2xl font-medium tabular-nums">{value}</div><div className="mt-1 text-xs text-ink-3">{description}</div></div>;
 }
 
 function StageBadge({ stage }: { stage: unknown }) {

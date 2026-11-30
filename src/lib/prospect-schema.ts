@@ -38,7 +38,7 @@ export const prospectSchema = [
  needSummary TEXT NULL, expectedScale VARCHAR(255) NULL, expectedAmount DECIMAL(18,2) NULL,
  currency VARCHAR(8) NOT NULL DEFAULT 'USD', expectedCloseDate DATE NULL,
  lastFollowUpDate DATE NULL, nextFollowUpDate DATE NULL, stageChangedAt DATETIME NULL,
- wonAt DATETIME NULL, lostAt DATETIME NULL, version INT NOT NULL DEFAULT 1,
+ wonAt DATETIME NULL, lostAt DATETIME NULL, lostReason VARCHAR(500) NULL, version INT NOT NULL DEFAULT 1,
  createdByUserId VARCHAR(64) NULL, createdByName VARCHAR(255) NULL,
  updatedByUserId VARCHAR(64) NULL, updatedByName VARCHAR(255) NULL,
  createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
