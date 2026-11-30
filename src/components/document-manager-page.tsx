@@ -21,6 +21,7 @@ import {
 import { Button, Input, Panel } from "./ui";
 import { confirmDialog, notify } from "./app-dialog";
 import { formatDisplayValue } from "@/lib/display-format";
+import { uploadDocumentFilesSequentially } from "@/lib/document-upload";
 import { LoadingBlock } from "./table-state";
 import { PaginationBar } from "./pagination-bar";
 import { CloudDrivePanel } from "./cloud-drive-panel";
@@ -63,6 +64,8 @@ export function DocumentManagerPage() {
   const [filePage, setFilePage] = useState(1);
   const [filePageSize, setFilePageSize] = useState(20);
   const [fileTotal, setFileTotal] = useState(0);
+  const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number; fileName: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const currentParentId = breadcrumbs.length > 1 ? breadcrumbs[breadcrumbs.length - 2].folderId : null;
@@ -145,23 +148,46 @@ export function DocumentManagerPage() {
     await Promise.all([loadItems(folderId), loadTree()]);
   }
 
-  async function uploadFiles(filesToUpload: FileList | null) {
-    if (!filesToUpload?.length) return;
-    const formData = new FormData();
-    formData.append("folderId", folderId);
-    Array.from(filesToUpload).forEach((file) => formData.append("files", file));
-    const response = await fetch("/api/documents/files/upload", { method: "POST", body: formData });
-    const data = await response.json();
-    if (!response.ok) {
-      notify(data.error || "上传失败", "info");
-      return;
+  async function uploadFiles(filesToUpload: File[]) {
+    if (!filesToUpload.length || uploading) return;
+    const targetFolderId = folderId;
+    setUploading(true);
+    setUploadProgress({ completed: 0, total: filesToUpload.length, fileName: filesToUpload[0]?.name ?? "" });
+    try {
+      const result = await uploadDocumentFilesSequentially(
+        filesToUpload,
+        async (file) => {
+          const formData = new FormData();
+          formData.append("folderId", targetFolderId);
+          formData.append("files", file);
+          const response = await fetch("/api/documents/files/upload", { method: "POST", body: formData });
+          const responseText = await response.text();
+          let data: { error?: string; success?: number; files?: DocumentFile[]; failed?: Array<{ name: string; reason: string }> } = {};
+          try {
+            data = JSON.parse(responseText) as typeof data;
+          } catch {
+            throw new Error(`上传服务返回异常（HTTP ${response.status}）`);
+          }
+          const failed = data.failed?.[0];
+          if (!response.ok || failed || data.success !== 1 || !data.files?.length) {
+            throw new Error(failed?.reason || data.error || "上传失败");
+          }
+          return data.files[0];
+        },
+        (completed, total, fileName) => setUploadProgress({ completed, total, fileName }),
+      );
+      const failedText = result.failed.length
+        ? `失败：${result.failed.map((item) => `${item.name}（${item.reason}）`).join("；")}`
+        : "";
+      notify(
+        `本次选择 ${filesToUpload.length} 个文件，成功 ${result.uploaded.length} 个${failedText ? `；${failedText}` : ""}`,
+        result.failed.length ? "info" : "success",
+      );
+      if (result.uploaded.length) await loadItems(targetFolderId);
+    } finally {
+      setUploading(false);
+      setUploadProgress(null);
     }
-    const failedText = data.failed?.length
-      ? `\n失败：${data.failed.map((item: { name: string; reason: string }) => `${item.name}（${item.reason}）`).join("；")}`
-      : "";
-    notify(`本次导入 ${data.total} 个文件，成功 ${data.success} 个。${failedText}`, "info");
-    if (fileInputRef.current) fileInputRef.current.value = "";
-    await loadItems(folderId);
   }
 
   function startRename(target: ContextTarget) {
@@ -221,8 +247,8 @@ export function DocumentManagerPage() {
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-1 rounded border border-line-soft bg-white p-1">
+    <div className="flex h-full min-h-0 flex-col gap-4">
+      <div className="flex shrink-0 items-center gap-1 rounded border border-line-soft bg-white p-1">
         <button
           className={`h-8 rounded px-3 text-sm ${view === "library" ? "bg-primary text-white" : "text-ink-2 hover:bg-canvas"}`}
           onClick={() => setView("library")}
@@ -239,9 +265,9 @@ export function DocumentManagerPage() {
         </button>
         <span className="ml-2 text-xs text-ink-3">云盘目录按统一规则汇总算力、集采、华为云与文档库的附件（含还在数据库里的）</span>
       </div>
-      {view === "drive" ? <CloudDrivePanel /> : (
-      <Panel>
-        <div className="flex flex-wrap items-center gap-2 border-b border-line-soft px-4 py-3">
+      {view === "drive" ? <div className="min-h-0 flex-1"><CloudDrivePanel /></div> : (
+      <Panel className="flex min-h-0 flex-1 flex-col">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line-soft px-4 py-3">
           <Button disabled={historyIndex <= 0} onClick={goBack} title="后退" type="button">
             <ArrowLeft size={16} />
           </Button>
@@ -255,9 +281,11 @@ export function DocumentManagerPage() {
             <FolderPlus size={16} />
             新建文件夹
           </Button>
-          <Button onClick={() => fileInputRef.current?.click()} tone="primary" type="button">
-            <Upload size={16} />
-            批量上传
+          <Button disabled={uploading} onClick={() => fileInputRef.current?.click()} tone="primary" type="button">
+            {uploading ? <RefreshCw className="animate-spin" size={16} /> : <Upload size={16} />}
+            {uploading && uploadProgress
+              ? `上传中 ${uploadProgress.completed}/${uploadProgress.total}`
+              : "批量上传"}
           </Button>
           <Button onClick={() => loadItems(folderId)} type="button">
             <RefreshCw size={16} />
@@ -275,18 +303,24 @@ export function DocumentManagerPage() {
           <input
             accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.jpg,.jpeg,.png,.webp,.zip,.rar,.7z"
             className="hidden"
+            disabled={uploading}
             multiple
-            onChange={(event) => uploadFiles(event.target.files)}
+            onChange={(event) => {
+              const files = Array.from(event.target.files ?? []);
+              event.target.value = "";
+              void uploadFiles(files);
+            }}
             ref={fileInputRef}
             type="file"
           />
+          {uploading && uploadProgress ? <span aria-live="polite" className="text-xs text-ink-3">{uploadProgress.fileName}</span> : null}
         </div>
-        <div className="flex min-h-[620px]">
-          <aside className="w-[240px] shrink-0 border-r border-line-soft bg-surface-2 p-3">
+        <div className="flex min-h-0 flex-1">
+          <aside className="w-[240px] shrink-0 overflow-y-auto border-r border-line-soft bg-surface-2 p-3">
             <FolderTree folders={tree} parentId={null} activeFolderId={folderId} onCreateFolder={createFolder} onOpen={goToFolder} />
           </aside>
-          <section className="min-w-0 flex-1">
-            <div className="flex min-h-[44px] items-center gap-1 border-b border-line-soft px-4 text-sm text-ink-2">
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex min-h-[44px] shrink-0 items-center gap-1 border-b border-line-soft px-4 text-sm text-ink-2">
               {breadcrumbs.map((item, index) => (
                 <span className="flex items-center gap-1" key={item.folderId}>
                   {index > 0 ? <span className="text-ink-4">/</span> : null}
@@ -296,7 +330,7 @@ export function DocumentManagerPage() {
                 </span>
               ))}
             </div>
-            <div className="overflow-auto p-4">
+            <div className="min-h-0 flex-1 overflow-auto p-4">
               {loading ? <LoadingBlock /> : null}
               {!loading && filteredFolders.length === 0 && files.length === 0 ? (
                 <div className="py-20 text-center text-ink-3">当前文件夹暂无内容</div>
@@ -339,14 +373,14 @@ export function DocumentManagerPage() {
                   />
                 ))}
               </div>
-              <PaginationBar
-                page={filePage}
-                pageSize={filePageSize}
-                total={fileTotal}
-                onPageChange={(next) => { setFilePage(next); void loadItems(folderId, next, filePageSize); }}
-                onPageSizeChange={(next) => { setFilePageSize(next); setFilePage(1); void loadItems(folderId, 1, next); }}
-              />
             </div>
+            <PaginationBar
+              page={filePage}
+              pageSize={filePageSize}
+              total={fileTotal}
+              onPageChange={(next) => { setFilePage(next); void loadItems(folderId, next, filePageSize); }}
+              onPageSizeChange={(next) => { setFilePageSize(next); setFilePage(1); void loadItems(folderId, 1, next); }}
+            />
           </section>
         </div>
       </Panel>

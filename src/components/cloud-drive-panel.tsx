@@ -69,7 +69,7 @@ export function CloudDrivePanel() {
   );
 
   return (
-    <Panel className="flex min-h-0 flex-col">
+    <Panel className="flex h-full min-h-0 flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b border-line-soft p-3">
         <Input
           className="w-[240px]"
