@@ -55,26 +55,25 @@ export function ProspectBaseFields({ draft, editing, onChange }: {
   editing: boolean;
   onChange: (key: string, value: string) => void;
 }) {
-  const stage=String(draft.salesStage||"named");
   return <div className="grid gap-x-5 gap-y-4 md:grid-cols-2 lg:grid-cols-4">
     <Fields fields={basicFields.filter(field => field.key !== "address")} draft={draft} disabled={!editing} onChange={onChange} />
     <Fields fields={[{ key: "source", label: "客户来源" }, { key: "ownerName", label: "负责人" }]} draft={draft} disabled={!editing} onChange={onChange} />
-    <Fields fields={[{key:"salesStage",label:"销售阶段",type:"select",required:true,options:PROSPECT_STAGES.map(stage=>({label:stage.label,value:stage.value}))}]} draft={draft} disabled={!editing} onChange={onChange}/>
     <label className="block"><span className="mb-1.5 block text-xs text-ink-2">跟进状态</span>
       <Select className="w-full disabled:text-ink-2" disabled={!editing} value={String(draft.status || "new")} onChange={e => onChange("status", e.target.value)}>
         {PROSPECT_STATUSES.filter(status => status.value !== "converted" || draft.status === "converted").map(status => <option key={status.value} value={status.value}>{status.label}</option>)}
       </Select>
     </label>
     <Fields fields={[{ key: "lastFollowUpDate", label: "最近跟进日期", type: "date" }]} draft={draft} disabled onChange={onChange} />
-    {stage !== "named" ? <><Fields fields={leadFields} draft={draft} disabled={!editing} onChange={onChange} wideClass="md:col-span-2"/>{stage === "opportunity" ? <Fields fields={opportunityFields} draft={draft} disabled={!editing} onChange={onChange}/> : null}</> : null}
     <Fields fields={[{ key: "address", label: "地址", wide: true, type: "textarea" }, { key: "remark", label: "备注", wide: true, type: "textarea" }]} draft={draft} disabled={!editing} onChange={onChange} wideClass="md:col-span-2" />
   </div>;
 }
 
 type Candidate=ProspectRow & {matchReasons?:string[]};
-export function ProspectConversion({prospect,capabilities,onClose,onDone}:{prospect:ProspectRow;capabilities:ProspectCapabilities;onClose:()=>void;onDone:()=>void}) {
+export function ProspectConversion({prospect,capabilities,opportunities=[],onClose,onDone}:{prospect:ProspectRow;capabilities:ProspectCapabilities;opportunities?:ProspectRow[];onClose:()=>void;onDone:()=>void}) {
   const [mode,setMode]=useState(capabilities.createCustomer?"create":"link");const [draft,setDraft]=useState<ProspectRow>({...prospect,paymentTermDays:30});
   const [candidates,setCandidates]=useState<Candidate[]>([]);const [search,setSearch]=useState("");const [selectedCustomer,setSelectedCustomer]=useState<Candidate|null>(null);const [checking,setChecking]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState("");
+  const convertible=opportunities.filter(item=>item.salesStage==='opportunity'&&item.status==='open');
+  const [selectedOpportunityId,setSelectedOpportunityId]=useState(()=>String(convertible[0]?.id||""));
   useEffect(()=>{
     if(!capabilities.viewCustomer)return;
     const controller=new AbortController();
@@ -85,11 +84,18 @@ export function ProspectConversion({prospect,capabilities,onClose,onDone}:{prosp
     },250);
     return()=>{clearTimeout(timer);controller.abort();};
   },[prospect.id,draft.name,draft.nameEn,draft.taxNumber,search,capabilities.viewCustomer]);
-  async function submit(event:React.FormEvent){event.preventDefault();setBusy(true);setError("");try{await prospectRequest(`/api/prospects/${prospect.id}/convert`,prospectJson("POST",{mode,version:prospect.version,customerId,customer:draft}));broadcastMasterDataChanged("customers");onDone();}catch(e){setError((e as Error).message);const found=(e as {candidates?:Candidate[]}).candidates;if(found?.length)setCandidates(found);}finally{setBusy(false);}}
+  async function submit(event:React.FormEvent){event.preventDefault();setBusy(true);setError("");try{await prospectRequest(`/api/prospects/${prospect.id}/convert`,prospectJson("POST",{mode,version:prospect.version,opportunityId:selectedOpportunityId,customerId,customer:draft}));broadcastMasterDataChanged("customers");broadcastMasterDataChanged("prospects");broadcastMasterDataChanged("crm-opportunities");onDone();}catch(e){setError((e as Error).message);const found=(e as {candidates?:Candidate[]}).candidates;if(found?.length)setCandidates(found);}finally{setBusy(false);}}
   const customerId=String(selectedCustomer?.customerId||"");
   const customerOptions=selectedCustomer&&!candidates.some(c=>c.customerId===selectedCustomer.customerId)?[selectedCustomer,...candidates]:candidates;
   const duplicates=candidates.filter(c=>c.matchReasons?.length);
-  return <Modal title="转为客户" description="确认公司和开票资料。原跟进记录与附件会保留在潜在客户档案。" widthClass="max-w-3xl" onClose={()=>{if(!busy)onClose();}} panelAs="form" panelProps={{onSubmit:submit}} footer={<><Button type="button" disabled={busy} onClick={onClose}>取消</Button><Button tone="primary" type="submit" disabled={busy||checking||(mode==='link'&&!customerId)}>{busy?"转化中…":mode==='create'?"确认并创建客户":"确认关联客户"}</Button></>}>
+  return <Modal title="签约并转为客户" description="选择本次成交的销售机会。客户主档转为正式客户后，其他未成交机会仍可继续跟进。" widthClass="max-w-3xl" onClose={()=>{if(!busy)onClose();}} panelAs="form" panelProps={{onSubmit:submit}} footer={<><Button type="button" disabled={busy} onClick={onClose}>取消</Button><Button tone="primary" type="submit" disabled={busy||checking||!selectedOpportunityId||(mode==='link'&&!customerId)}>{busy?"转化中…":mode==='create'?"确认并创建客户":"确认关联客户"}</Button></>}>
+    <label className="mb-4 block text-sm">本次成交的销售机会<span className="ml-1 text-danger">*</span>
+      <Select className="mt-1 w-full" required value={selectedOpportunityId} onChange={event=>setSelectedOpportunityId(event.target.value)}>
+        <option value="">请选择已进入商机阶段的机会</option>
+        {convertible.map(item=><option key={String(item.id)} value={String(item.id)}>{String(item.name)} · {String(item.expectedAmount??"未填金额")} {String(item.currency??"USD")}</option>)}
+      </Select>
+      {!convertible.length?<span className="mt-1 block text-xs text-danger">当前客户没有可成交的商机，请先新增或推进销售机会。</span>:null}
+    </label>
     <div className="mb-4 flex gap-2">{capabilities.createCustomer?<Button tone={mode==='create'?'primary':'default'} type="button" onClick={()=>setMode('create')}>新建客户</Button>:null}{capabilities.viewCustomer?<Button tone={mode==='link'?'primary':'default'} type="button" onClick={()=>setMode('link')}>关联已有客户</Button>:null}</div>
     {error?<p className="mb-3 text-sm text-danger" role="alert">{error}</p>:null}
     {duplicates.length?<div className="mb-4 rounded border border-warning-border bg-warning-soft p-3 text-sm"><p className="mb-2 font-medium">发现可能重复的客户，请核对：</p>{duplicates.map(c=><div className="flex items-center justify-between gap-3 py-1" key={String(c.customerId)}><span>{c.name} · {c.customerCode}（{c.matchReasons?.join('、')}）{c.status!=='active'?' · 已停用':''}</span>{capabilities.viewCustomer?<Button type="button" size="sm" disabled={c.status!=='active'} onClick={()=>{setMode('link');setSelectedCustomer(c);}}>选择关联</Button>:null}</div>)}</div>:null}

@@ -1,5 +1,5 @@
 import { CRM_BUSINESS_LINE, isProspectStage } from "./prospect";
-import { buildCrmPipelineSnapshot, type CrmProjectSource, type CrmProspectSource, type CrmStageEventSource } from "./crm-pipeline";
+import { buildCrmPipelineSnapshot, type CrmAccountSource, type CrmOpportunitySource, type CrmProjectSource, type CrmStageEventSource } from "./crm-pipeline";
 import { queryRowsRaw, type Row } from "./db";
 
 function isoDate(value: Date) {
@@ -25,40 +25,58 @@ export async function loadProcurementCrmOverview(params: URLSearchParams) {
     throw new Error("CRM 统计日期范围无效");
   }
 
-  const prospectValues: Row = {
+  const accountValues: Row = {
     businessLine: CRM_BUSINESS_LINE,
   };
   const ownerFilter = ownerName ? " AND ownerName=:ownerName" : "";
-  if (ownerName) prospectValues.ownerName = ownerName;
-  const prospectRows = await queryRowsRaw<Row>(
-    `SELECT id, customerId, salesStage, status, expectedAmount,
+  if (ownerName) accountValues.ownerName = ownerName;
+  const accountRows = await queryRowsRaw<Row>(
+    `SELECT id, customerId, status,
             DATE_FORMAT(createdAt,'%Y-%m-%dT%H:%i:%s') AS createdAt
        FROM merge_common_prospects
       WHERE businessLine=:businessLine
         ${ownerFilter}
       ORDER BY createdAt ASC`,
-    prospectValues,
+    accountValues,
   );
-  const prospects: CrmProspectSource[] = prospectRows.map((row) => ({
+  const accounts: CrmAccountSource[] = accountRows.map((row) => ({
     id: String(row.id),
     customerId: row.customerId ? String(row.customerId) : null,
-    salesStage: isProspectStage(row.salesStage) ? row.salesStage : "named",
     status: String(row.status ?? "new"),
-    expectedAmount: row.expectedAmount === null || row.expectedAmount === undefined ? null : Number(row.expectedAmount),
     createdAt: String(row.createdAt),
   }));
 
-  const prospectIds = prospects.map((row) => row.id);
-  const events: CrmStageEventSource[] = prospectIds.length
+  const accountIds = accounts.map(row => row.id);
+  const opportunityRows = accountIds.length
+    ? await queryRowsRaw<Row>(
+        `SELECT id,prospectId,customerId,salesStage,status,expectedAmount,
+                DATE_FORMAT(createdAt,'%Y-%m-%dT%H:%i:%s') AS createdAt
+           FROM merge_common_crm_opportunities
+          WHERE businessLine=:businessLine AND prospectId IN (:accountIds)
+          ORDER BY createdAt ASC`,
+        { businessLine: CRM_BUSINESS_LINE, accountIds },
+      )
+    : [];
+  const opportunities: CrmOpportunitySource[] = opportunityRows.map(row => ({
+    id: String(row.id),
+    prospectId: String(row.prospectId),
+    customerId: row.customerId ? String(row.customerId) : null,
+    salesStage: isProspectStage(row.salesStage) ? row.salesStage : "lead",
+    status: String(row.status ?? "open"),
+    expectedAmount: row.expectedAmount === null || row.expectedAmount === undefined ? null : Number(row.expectedAmount),
+    createdAt: String(row.createdAt),
+  }));
+  const opportunityIds = opportunities.map(row => row.id);
+  const events: CrmStageEventSource[] = opportunityIds.length
     ? (await queryRowsRaw<Row>(
-        `SELECT prospectId, toStage
+        `SELECT opportunityId, toStage
            FROM merge_common_crm_stage_events
-          WHERE businessLine=:businessLine AND prospectId IN (:prospectIds)`,
-        { businessLine: CRM_BUSINESS_LINE, prospectIds },
-      )).map((row) => ({ prospectId: String(row.prospectId), toStage: String(row.toStage) }))
+          WHERE businessLine=:businessLine AND opportunityId IN (:opportunityIds)`,
+        { businessLine: CRM_BUSINESS_LINE, opportunityIds },
+      )).map((row) => ({ opportunityId: String(row.opportunityId), toStage: String(row.toStage) }))
     : [];
 
-  const customerIds = [...new Set(prospects.map((row) => row.customerId).filter((value): value is string => Boolean(value)))];
+  const customerIds = [...new Set(accounts.map((row) => row.customerId).filter((value): value is string => Boolean(value)))];
   const projects: CrmProjectSource[] = customerIds.length
     ? (await queryRowsRaw<Row>(
         `SELECT id, customerId, COALESCE(receivedRevenueUsd,0) AS receivedRevenueUsd,
@@ -75,7 +93,7 @@ export async function loadProcurementCrmOverview(params: URLSearchParams) {
     : [];
 
   return {
-    ...buildCrmPipelineSnapshot({ prospects, events, projects, from, to }),
+    ...buildCrmPipelineSnapshot({ accounts, opportunities, events, projects, from, to }),
     filters: {
       businessLine: CRM_BUSINESS_LINE,
       businessLineLabel: "集采",

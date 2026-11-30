@@ -9,6 +9,12 @@ export const PROSPECT_STAGES = [
   { value: "opportunity", label: "商机" },
 ] as const;
 export type ProspectStage = typeof PROSPECT_STAGES[number]["value"];
+export const OPPORTUNITY_STATUSES = [
+  { value: "open", label: "跟进中" },
+  { value: "won", label: "已成交" },
+  { value: "lost", label: "已终止" },
+] as const;
+export type OpportunityStatus = typeof OPPORTUNITY_STATUSES[number]["value"];
 export const CRM_BUSINESS_LINE = "procurement";
 export const CRM_BUSINESS_LINES = [{ value: CRM_BUSINESS_LINE, label: "集采" }] as const;
 export const PROSPECT_CURRENCIES = ["USD", "MXN", "CNY"] as const;
@@ -16,8 +22,12 @@ export type ProspectValues = Record<string, string | number | null>;
 export const PROSPECT_FIELDS = [
   "name", "nameEn", "shortName", "country", "city", "address", "taxNumber",
   "contactName", "contactPhone", "contactEmail", "source", "ownerName",
-  "businessLine", "salesStage", "status", "needSummary", "expectedScale",
-  "expectedAmount", "currency", "expectedCloseDate", "nextFollowUpDate", "remark",
+  "businessLine", "status", "remark",
+] as const;
+export const OPPORTUNITY_FIELDS = [
+  "name", "source", "ownerName", "salesStage", "status", "contactName",
+  "contactPhone", "contactEmail", "needSummary", "expectedScale",
+  "expectedAmount", "currency", "expectedCloseDate", "nextFollowUpDate",
 ] as const;
 export function identityKey(value: unknown) { return String(value ?? "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, ""); }
 export function validProspectDate(value: unknown) {
@@ -56,10 +66,24 @@ export function normalizeProspect(input: Record<string, unknown>): ProspectValue
   }
   if (!values.name) throw new Error("请填写公司名称");
   values.businessLine = CRM_BUSINESS_LINE;
-  values.salesStage ||= "named";
-  if (!isProspectStage(values.salesStage)) throw new Error("销售阶段只能选择名单、线索或商机");
   values.status ||= "new";
   if (!PROSPECT_STATUSES.some(s => s.value === values.status) || values.status === "converted") throw new Error("请通过“转为客户”完成转化");
+  return values;
+}
+export function normalizeCrmOpportunity(input: Record<string, unknown>): ProspectValues {
+  const values: ProspectValues = {};
+  for (const key of OPPORTUNITY_FIELDS) {
+    const value = String(input[key] ?? "").trim();
+    const limit = key === "needSummary" ? 10000 : ["contactPhone"].includes(key) ? 100 : 255;
+    if (value.length > limit) throw new Error(`${key}内容过长`);
+    values[key] = value || null;
+  }
+  if (!values.name) throw new Error("请填写销售机会名称");
+  values.businessLine = CRM_BUSINESS_LINE;
+  values.salesStage ||= "lead";
+  if (!isProspectStage(values.salesStage)) throw new Error("销售阶段只能选择名单、线索或商机");
+  values.status ||= "open";
+  if (!OPPORTUNITY_STATUSES.some(status => status.value === values.status)) throw new Error("销售机会状态无效");
   const expectedAmount = String(input.expectedAmount ?? "").trim();
   if (expectedAmount) {
     const amount = Number(expectedAmount);

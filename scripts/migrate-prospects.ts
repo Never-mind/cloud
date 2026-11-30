@@ -20,15 +20,54 @@ async function main() {
     addColumn("currency", "VARCHAR(8) NOT NULL DEFAULT 'USD' COMMENT '预计金额币种'", "expectedAmount");
     addColumn("expectedCloseDate", "DATE NULL COMMENT '预计签约日期'", "currency");
     addColumn("stageChangedAt", "DATETIME NULL COMMENT '最近销售阶段变更时间'", "expectedCloseDate");
+    const followupColumns = new Set(
+      (await queryRowsRaw<{ Field: string }>("SHOW COLUMNS FROM merge_common_prospect_followups")).map((column) => String(column.Field)),
+    );
+    if (!followupColumns.has("opportunityId")) statements.push("ALTER TABLE merge_common_prospect_followups ADD COLUMN opportunityId VARCHAR(64) NULL COMMENT '所属销售机会' AFTER prospectId");
+    const eventColumns = new Set(
+      (await queryRowsRaw<{ Field: string }>("SHOW COLUMNS FROM merge_common_crm_stage_events")).map((column) => String(column.Field)),
+    );
+    if (!eventColumns.has("opportunityId")) statements.push("ALTER TABLE merge_common_crm_stage_events ADD COLUMN opportunityId VARCHAR(64) NULL COMMENT '所属销售机会' AFTER prospectId");
     const columns = await queryRowsRaw("SHOW COLUMNS FROM merge_common_customers LIKE 'paymentTermDays'");
     if (!columns.length) statements.push("ALTER TABLE merge_common_customers ADD COLUMN paymentTermDays INT NULL COMMENT '默认开票账期天数，空值按30天'");
     const indexes = new Set((await queryRowsRaw<{ Key_name: string }>("SHOW INDEX FROM merge_common_prospects")).map((row) => String(row.Key_name)));
     if (!indexes.has("idx_prospect_stage")) statements.push("ALTER TABLE merge_common_prospects ADD INDEX idx_prospect_stage (businessLine,salesStage,updatedAt)");
     if (!indexes.has("idx_prospect_owner_stage")) statements.push("ALTER TABLE merge_common_prospects ADD INDEX idx_prospect_owner_stage (ownerName,salesStage)");
+    const followupIndexes = new Set((await queryRowsRaw<{ Key_name: string }>("SHOW INDEX FROM merge_common_prospect_followups")).map((row) => String(row.Key_name)));
+    if (!followupIndexes.has("idx_prospect_followups_opportunity")) statements.push("ALTER TABLE merge_common_prospect_followups ADD INDEX idx_prospect_followups_opportunity (opportunityId,followedOn)");
+    const eventIndexes = new Set((await queryRowsRaw<{ Key_name: string }>("SHOW INDEX FROM merge_common_crm_stage_events")).map((row) => String(row.Key_name)));
+    if (!eventIndexes.has("idx_crm_stage_event_opportunity")) statements.push("ALTER TABLE merge_common_crm_stage_events ADD INDEX idx_crm_stage_event_opportunity (opportunityId,occurredAt)");
+    statements.push(
+      `INSERT INTO merge_common_crm_opportunities
+         (id,opportunityNo,prospectId,customerId,businessLine,name,source,ownerName,
+          salesStage,status,contactName,contactPhone,contactEmail,needSummary,expectedScale,
+          expectedAmount,currency,expectedCloseDate,lastFollowUpDate,nextFollowUpDate,stageChangedAt,
+          wonAt,version,createdByUserId,createdByName,updatedByUserId,updatedByName,createdAt,updatedAt)
+       SELECT UUID(),CONCAT('OPP-',DATE_FORMAT(CURRENT_DATE,'%Y%m%d'),'-',UPPER(SUBSTRING(REPLACE(UUID(),'-',''),1,8))),
+              p.id,p.customerId,'procurement',
+              COALESCE(NULLIF(p.needSummary,''),CONCAT(p.name,' · 集采机会')),
+              p.source,p.ownerName,p.salesStage,
+              CASE WHEN p.status='converted' THEN 'won' WHEN p.status='closed' THEN 'lost' ELSE 'open' END,
+              p.contactName,p.contactPhone,p.contactEmail,p.needSummary,p.expectedScale,
+              p.expectedAmount,p.currency,p.expectedCloseDate,p.lastFollowUpDate,p.nextFollowUpDate,p.stageChangedAt,
+              p.convertedAt,1,p.createdByUserId,p.createdByName,p.updatedByUserId,p.updatedByName,p.createdAt,p.updatedAt
+         FROM merge_common_prospects p
+        WHERE p.businessLine='procurement'
+          AND p.salesStage IN ('lead','opportunity')
+          AND NOT EXISTS (SELECT 1 FROM merge_common_crm_opportunities o WHERE o.prospectId=p.id)`,
+      `UPDATE merge_common_prospect_followups f
+         JOIN merge_common_crm_opportunities o ON o.prospectId=f.prospectId
+          SET f.opportunityId=o.id
+        WHERE f.opportunityId IS NULL`,
+      `UPDATE merge_common_crm_stage_events e
+         JOIN merge_common_crm_opportunities o ON o.prospectId=e.prospectId
+          SET e.opportunityId=o.id
+        WHERE e.opportunityId IS NULL`,
+    );
     const [db] = await queryRowsRaw("SELECT DATABASE() AS databaseName");
     if (!process.argv.includes("--apply")) { console.log(JSON.stringify({ host: process.env.DB_HOST, ...db, statements }, null, 2)); return; }
     const before: Record<string, unknown> = {};
-    for (const table of ["merge_common_customers", "merge_common_prospects", "merge_common_prospect_followups", "merge_common_prospect_conversion_lock", "merge_common_crm_stage_events"]) {
+    for (const table of ["merge_common_customers", "merge_common_prospects", "merge_common_prospect_followups", "merge_common_prospect_conversion_lock", "merge_common_crm_stage_events", "merge_common_crm_opportunities"]) {
       const exists = await queryRowsRaw("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:table", { table });
       before[table] = exists.length ? await queryRowsRaw(`SHOW CREATE TABLE ${table}`) : null;
     }

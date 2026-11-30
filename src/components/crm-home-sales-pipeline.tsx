@@ -55,10 +55,10 @@ const currentStages = [
 
 const funnelStages = [
   ["prospects", "潜在客户", "prospectToLead"],
-  ["leads", "线索", "leadToOpportunity"],
-  ["opportunities", "商机", "opportunityToContract"],
-  ["contracts", "合同签约", "contractToProject"],
-  ["projects", "正式项目", "overall"],
+  ["leads", "线索客户", "leadToOpportunity"],
+  ["opportunities", "商机客户", "opportunityToContract"],
+  ["contracts", "成交客户", "contractToProject"],
+  ["projects", "正式项目客户", "overall"],
 ] as const;
 
 function percent(value: number) {
@@ -152,6 +152,7 @@ export function CrmHomeSalesPipeline() {
         </div>
         <div className="mt-4 flex flex-wrap gap-2 text-xs">
           <Link className="text-primary" href="/prospects">查看潜在客户 →</Link>
+          <Link className="text-primary" href="/prospects/opportunities">查看销售机会 →</Link>
           <Link className="text-primary" href="/po/settlement-projects">查看正式项目 →</Link>
         </div>
       </div>

@@ -1,13 +1,72 @@
 "use client";
+
 import Link from "next/link";
-import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { Plus } from "lucide-react";
 import { buildDetailRoute } from "@/lib/client-list-navigation";
-import type { ProspectRow } from "./prospect-forms";
-export function CustomerProspectSources({customerId}:{customerId:string}) {
-  const [items,setItems]=useState<ProspectRow[]>([]);const params=useSearchParams();
-  useEffect(()=>{const controller=new AbortController();void fetch(`/api/prospects?customerId=${encodeURIComponent(customerId)}&pageSize=100`,{signal:controller.signal}).then(async r=>{if(r.ok)setItems((await r.json()).items||[]);}).catch(()=>{});return()=>controller.abort();},[customerId]);
-  if(!items.length)return null;
-  const current=`/customers/${customerId}${params.get('embed')==='1'?'?embed=1':''}`;
-  return <section className="border-t border-line-soft p-5"><h2 className="mb-3 font-medium">潜在客户来源</h2><p className="mb-3 text-xs text-ink-3">查看转化前的跟进记录和附件资料。</p><div className="flex flex-wrap gap-3">{items.map(row=><Link className="rounded border border-line px-3 py-2 text-sm text-primary" key={String(row.id)} href={buildDetailRoute(`/prospects/${row.id}`,current)}>{row.name} · {row.convertedAt}</Link>)}</div></section>;
+import { OPPORTUNITY_STATUSES, PROSPECT_STAGES } from "@/lib/prospect";
+import { Button } from "./ui";
+import { CrmOpportunityFormModal } from "./crm-opportunity-form";
+import type { ProspectCapabilities, ProspectRow } from "./prospect-forms";
+
+export function CustomerProspectSources({ customerId }: { customerId: string }) {
+  const params = useSearchParams();
+  const [items, setItems] = useState<ProspectRow[]>([]);
+  const [source, setSource] = useState<ProspectRow | null>(null);
+  const [capabilities, setCapabilities] = useState<ProspectCapabilities | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const [opportunityResponse, sourceResponse] = await Promise.all([
+      fetch(`/api/prospects/opportunities?customerId=${encodeURIComponent(customerId)}&pageSize=100`, { cache: "no-store", signal }),
+      fetch(`/api/prospects?customerId=${encodeURIComponent(customerId)}&pageSize=1`, { cache: "no-store", signal }),
+    ]);
+    if (opportunityResponse.ok) setItems((await opportunityResponse.json()).items || []);
+    if (sourceResponse.ok) {
+      const data = await sourceResponse.json();
+      setSource(data.items?.[0] || null);
+      setCapabilities(data.capabilities || null);
+    }
+  }, [customerId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal).catch(() => {});
+    return () => controller.abort();
+  }, [load, revision]);
+
+  if (!source && !items.length) return null;
+  const returnRoute = `/customers/${customerId}${params.get("embed") === "1" ? "?embed=1" : ""}`;
+  return <section className="border-t border-line-soft p-5">
+    <div className="mb-3 flex flex-wrap items-center gap-3">
+      <div><h2 className="font-medium">集采销售机会</h2><p className="mt-1 text-xs text-ink-3">同一正式客户可继续维护多条线索、商机和后续合作机会。</p></div>
+      {source && capabilities?.create ? <Button className="ml-auto" onClick={() => setCreating(true)}><Plus size={15}/>新增销售机会</Button> : null}
+    </div>
+    <div className="overflow-x-auto border border-line-soft"><table className="w-full text-left text-sm">
+      <thead className="bg-surface-2 text-ink-2"><tr>{["销售机会", "阶段", "状态", "预计金额", "预计签约", "下次跟进"].map(label => <th className="whitespace-nowrap px-3 py-2 font-medium" key={label}>{label}</th>)}</tr></thead>
+      <tbody>
+        {items.map(row => <tr className="border-t border-line-soft" key={String(row.id)}>
+          <td className="px-3 py-2">
+            <Link className="font-medium text-primary" href={buildDetailRoute(`/prospects/${row.prospectId}`, returnRoute)}>{String(row.name)}</Link>
+            <div className="mt-1 text-xs text-ink-3">{String(row.opportunityNo || "")}</div>
+          </td>
+          <td className="px-3 py-2">{PROSPECT_STAGES.find(item => item.value === row.salesStage)?.label || "线索"}</td>
+          <td className="px-3 py-2">{OPPORTUNITY_STATUSES.find(item => item.value === row.status)?.label || "—"}</td>
+          <td className="px-3 py-2">{row.expectedAmount == null ? "—" : `${row.currency || "USD"} ${Number(row.expectedAmount).toLocaleString()}`}</td>
+          <td className="px-3 py-2">{String(row.expectedCloseDate || "—")}</td>
+          <td className="px-3 py-2">{String(row.nextFollowUpDate || "—")}</td>
+        </tr>)}
+        {!items.length ? <tr><td colSpan={6} className="p-6 text-center text-sm text-ink-3">暂无销售机会，可继续录入新的集采线索或商机。</td></tr> : null}
+      </tbody>
+    </table></div>
+    {creating && source ? <CrmOpportunityFormModal
+      prospects={[{ id: String(source.id), name: String(source.name), ownerName: String(source.ownerName || "") }]}
+      initialProspectId={String(source.id)}
+      initialOwnerName={String(source.ownerName || "")}
+      onClose={() => setCreating(false)}
+      onSaved={() => { setCreating(false); setRevision(value => value + 1); }}
+    /> : null}
+  </section>;
 }

@@ -44,6 +44,7 @@ const MODULE_DOMAIN: Record<string, PermissionDefinition["domainKey"]> = {
   suppliers: "common",
   customers: "common",
   prospects: "common",
+  "crm-opportunities": "common",
   "undertaking-units": "common",
   "customer-pos": "po",
   "customer-po-items": "po",
@@ -138,6 +139,7 @@ const MODULE_GROUP: Record<string, string> = {
   "demand-sync-mappings": "客户需求",
   // Append new modules to preserve the compact tokens in existing permission cookies.
   prospects: "潜在客户",
+  "crm-opportunities": "潜在客户",
 };
 
 const DOMAIN_TITLES: Record<string, string> = {
@@ -150,6 +152,7 @@ const MODULE_ROOT: Record<string, string> = {
   suppliers: "domain:business-partners",
   customers: "domain:business-partners",
   prospects: "domain:business-partners",
+  "crm-opportunities": "domain:business-partners",
   "undertaking-units": "domain:business-partners",
   "customer-contacts": "domain:business-partners",
   "customer-bank-accounts": "domain:business-partners",
@@ -279,7 +282,7 @@ const PERMISSION_GROUP_ORDER: Record<string, string[]> = {
   "domain:power": ["客户需求", "采购管理", "合同管理", "物流管理", "财务管理", "基础信息", "数据工具", "隐藏"],
   "domain:po": ["客户PO", "项目结算", "财务管理", "产品管理", "采购管理", "隐藏"],
   "domain:cloud": ["华为云对账", "隐藏"],
-  "domain:business-partners": ["供应商管理", "客户管理", "承接单位", "隐藏"],
+  "domain:business-partners": ["供应商管理", "客户管理", "潜在客户", "承接单位", "隐藏"],
   "domain:user-management": ["消息通知", "功能启用", "账户管理", "隐藏"],
   "domain:public": ["发票管理", "文档管理", "数据工具", "隐藏"],
 };
@@ -306,6 +309,7 @@ const PERMISSION_MODULE_ORDER: Record<string, string[]> = {
   "domain:cloud:华为云对账": ["huawei-cloud", "huawei-cloud-mappings", "huawei-cloud-supplier-payments"],
   "domain:business-partners:供应商管理": ["suppliers", "supplier-contacts", "supplier-bank-accounts"],
   "domain:business-partners:客户管理": ["customers", "customer-contacts", "customer-bank-accounts"],
+  "domain:business-partners:潜在客户": ["prospects", "crm-opportunities"],
   "domain:business-partners:承接单位": ["undertaking-units", "undertaking-unit-contacts", "undertaking-unit-bank-accounts"],
   "domain:user-management:功能启用": ["system-module-features"],
   "domain:user-management:账户管理": ["system-users"],
@@ -324,6 +328,7 @@ const ADMIN_ONLY_MODULES = new Set(["system-users", "system-module-features"]);
 type RoutePermissionRule = { prefix: string; moduleKey: string; action?: PermissionAction };
 
 const API_ROUTE_RULES: RoutePermissionRule[] = [
+  { prefix: "/api/prospects/opportunities", moduleKey: "crm-opportunities" },
   { prefix: "/api/prospects", moduleKey: "prospects" },
   { prefix: "/api/system/users", moduleKey: "system-users" },
   { prefix: "/api/system/module-features", moduleKey: "system-module-features" },
@@ -384,6 +389,7 @@ const API_ROUTE_RULES: RoutePermissionRule[] = [
 ];
 
 const PAGE_ROUTE_RULES: RoutePermissionRule[] = [
+  { prefix: "/prospects/opportunities", moduleKey: "crm-opportunities" },
   { prefix: "/prospects", moduleKey: "prospects" },
   { prefix: "/system/users", moduleKey: "system-users" },
   { prefix: "/system/notifications", moduleKey: "notification-rules" },

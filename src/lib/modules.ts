@@ -4,7 +4,7 @@ import { REQUEST_TYPE_OPTIONS } from "./request-type";
 import { INSTANCE_MODEL_TYPE_OPTIONS } from "./instance-model-type";
 import { REQUEST_REMOTE_STATUS_OPTIONS } from "./request-remote-status";
 import { purchaseOrderPlanFieldSpecs, purchaseOrderSnFieldSpecs } from "./purchase-order-demand-plan-fields";
-import { PROSPECT_STAGES, PROSPECT_STATUSES } from "./prospect";
+import { OPPORTUNITY_STATUSES, PROSPECT_STAGES, PROSPECT_STATUSES } from "./prospect";
 
 export type FieldType = "text" | "number" | "money" | "percentage" | "date" | "datetime" | "boolean" | "switch" | "textarea" | "select" | "lineType" | "signature";
 
@@ -348,11 +348,22 @@ export const entityConfigs: EntityConfig[] = [
   {
     key: "prospects", title: "潜在客户", table: "merge_common_prospects", primaryKey: "id",
     navGroup: "业务伙伴", route: "/prospects", detailRoute: "/prospects", genericListDisabled: true,
-    description: "维护集采潜在客户的名单、线索、商机、跟进记录和资料，签约后转为客户。",
+    description: "维护集采潜在客户主档、跟进记录和转化资料；具体线索与商机在销售机会中维护。",
     listFields: [
       { key: "name", label: "公司名称" },
-      { key: "salesStage", label: "销售阶段", type: "select", options: [...PROSPECT_STAGES] },
       { key: "status", label: "跟进状态", type: "select", options: [...PROSPECT_STATUSES] },
+    ],
+    formFields: [], filters: [],
+  },
+  {
+    key: "crm-opportunities", title: "销售机会", table: "merge_common_crm_opportunities", primaryKey: "id",
+    navGroup: "业务伙伴", route: "/prospects/opportunities", genericListDisabled: true,
+    description: "按客户维护多条集采线索和商机，独立推进阶段、金额、预计签约与跟进。",
+    listFields: [
+      { key: "prospectName", label: "客户名称" },
+      { key: "name", label: "销售机会" },
+      { key: "salesStage", label: "销售阶段", type: "select", options: [...PROSPECT_STAGES] },
+      { key: "status", label: "机会状态", type: "select", options: [...OPPORTUNITY_STATUSES] },
     ],
     formFields: [], filters: [],
   },
@@ -2490,7 +2501,7 @@ export const navGroups: NavGroup[] = [
     items: [],
     children: [{ title: "华为云对账", items: getEntitiesByKeys(["huawei-cloud"]) }],
   },
-  { title: "业务伙伴", items: getEntitiesByKeys(["suppliers", "customers", "prospects", "undertaking-units"]) },
+  { title: "业务伙伴", items: getEntitiesByKeys(["suppliers", "customers", "prospects", "crm-opportunities", "undertaking-units"]) },
   { title: "用户管理", items: [], children: userManagementChildren },
   { title: "发票管理", items: invoiceManagementItems },
   { title: "文档管理", items: documentManagementItems },

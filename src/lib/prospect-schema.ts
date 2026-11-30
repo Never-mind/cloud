@@ -21,17 +21,40 @@ export const prospectSchema = [
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='潜在客户'`,
 `CREATE TABLE IF NOT EXISTS merge_common_prospect_followups (
  internalId INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, id VARCHAR(64) NOT NULL,
- prospectId VARCHAR(64) NOT NULL, followedOn DATE NOT NULL, content TEXT NOT NULL,
+ prospectId VARCHAR(64) NOT NULL, opportunityId VARCHAR(64) NULL, followedOn DATE NOT NULL, content TEXT NOT NULL,
  nextFollowUpDate DATE NULL, status VARCHAR(32) NOT NULL, createdByName VARCHAR(255) NULL,
  createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
- UNIQUE KEY uk_prospect_followup (id), KEY idx_prospect_followups (prospectId,followedOn)
+ UNIQUE KEY uk_prospect_followup (id), KEY idx_prospect_followups (prospectId,followedOn),
+ KEY idx_prospect_followups_opportunity (opportunityId,followedOn)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='潜在客户跟进记录'`,
+`CREATE TABLE IF NOT EXISTS merge_common_crm_opportunities (
+ internalId INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ id VARCHAR(64) NOT NULL, opportunityNo VARCHAR(40) NOT NULL,
+ prospectId VARCHAR(64) NOT NULL, customerId VARCHAR(64) NULL,
+ businessLine VARCHAR(24) NOT NULL DEFAULT 'procurement',
+ name VARCHAR(255) NOT NULL, source VARCHAR(255) NULL, ownerName VARCHAR(255) NULL,
+ salesStage VARCHAR(16) NOT NULL DEFAULT 'lead', status VARCHAR(24) NOT NULL DEFAULT 'open',
+ contactName VARCHAR(255) NULL, contactPhone VARCHAR(100) NULL, contactEmail VARCHAR(255) NULL,
+ needSummary TEXT NULL, expectedScale VARCHAR(255) NULL, expectedAmount DECIMAL(18,2) NULL,
+ currency VARCHAR(8) NOT NULL DEFAULT 'USD', expectedCloseDate DATE NULL,
+ lastFollowUpDate DATE NULL, nextFollowUpDate DATE NULL, stageChangedAt DATETIME NULL,
+ wonAt DATETIME NULL, lostAt DATETIME NULL, version INT NOT NULL DEFAULT 1,
+ createdByUserId VARCHAR(64) NULL, createdByName VARCHAR(255) NULL,
+ updatedByUserId VARCHAR(64) NULL, updatedByName VARCHAR(255) NULL,
+ createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ UNIQUE KEY uk_crm_opportunity_id (id), UNIQUE KEY uk_crm_opportunity_no (opportunityNo),
+ KEY idx_crm_opportunity_prospect (prospectId,status,updatedAt),
+ KEY idx_crm_opportunity_customer (customerId,status,updatedAt),
+ KEY idx_crm_opportunity_stage (businessLine,salesStage,status,updatedAt),
+ KEY idx_crm_opportunity_owner (ownerName,salesStage,status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='CRM集采销售机会'`,
 `CREATE TABLE IF NOT EXISTS merge_common_prospect_conversion_lock (
  id VARCHAR(32) NOT NULL PRIMARY KEY
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 `CREATE TABLE IF NOT EXISTS merge_common_crm_stage_events (
  internalId INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
- id VARCHAR(64) NOT NULL, prospectId VARCHAR(64) NOT NULL, customerId VARCHAR(64) NULL,
+ id VARCHAR(64) NOT NULL, prospectId VARCHAR(64) NOT NULL, opportunityId VARCHAR(64) NULL, customerId VARCHAR(64) NULL,
  businessLine VARCHAR(24) NOT NULL DEFAULT 'procurement',
  fromStage VARCHAR(32) NULL, toStage VARCHAR(32) NOT NULL, eventSource VARCHAR(32) NOT NULL DEFAULT 'manual',
  relatedType VARCHAR(32) NULL, relatedId VARCHAR(64) NULL, relatedNo VARCHAR(255) NULL,
@@ -39,6 +62,7 @@ export const prospectSchema = [
  changedByName VARCHAR(255) NULL, reason VARCHAR(500) NULL,
  UNIQUE KEY uk_crm_stage_event (id),
  KEY idx_crm_stage_event_prospect (prospectId,occurredAt),
+ KEY idx_crm_stage_event_opportunity (opportunityId,occurredAt),
  KEY idx_crm_stage_event_stage (businessLine,toStage,occurredAt)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='CRM销售阶段历史'`,
 `INSERT IGNORE INTO merge_common_prospect_conversion_lock (id) VALUES ('customers')`,
