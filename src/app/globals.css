@@ -196,6 +196,29 @@ html[data-embedded-page="1"] [data-app-shell="inner"] {
   visibility: visible;
 }
 
+/*
+ * iframe 已有明确的可视高度，内嵌文档应严格贴合该高度，由文档自身滚动。
+ * 不再把桌面端 111.1111vh 的缩放补偿继续叠加到 iframe 内部，否则浏览器缩放
+ * 或窗口高度变化时会出现内容区提前结束、下方只剩外层画布的情况。
+ */
+html[data-embedded-page="1"] {
+  height: 100%;
+  min-height: 0;
+}
+
+html[data-embedded-page="1"] body {
+  height: 100%;
+  min-height: 0 !important;
+  overflow: hidden;
+}
+
+html[data-embedded-page="1"] .app-embedded-page {
+  height: 100%;
+  min-height: 100% !important;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
 /* 标签页外层已经显示名称，内嵌页面不再重复渲染页标题和功能说明。 */
 html[data-embedded-page="1"] [data-app-shell="inner"] h1 {
   display: none;
@@ -214,13 +237,6 @@ html[data-embedded-page="1"] [data-app-shell="inner"] div:has(> h1:first-child):
  * 页面根节点 → 含分页条的列表面板 → 表格滚动区依次使用 flex 剩余空间，
  * 分页条固定在面板底部。多表详情页只会对含分页条的直属面板生效。
  */
-html[data-embedded-page="1"] .app-embedded-page {
-  height: var(--app-viewport-height);
-  min-height: var(--app-viewport-height);
-  overflow-x: hidden;
-  overflow-y: auto;
-}
-
 /*
  * 只有真正的单表格列表页才启用铺满视口布局。
  * AppShell 会检查页面内可见表格/分页数量和顶层区块数量后写入该属性；

@@ -189,4 +189,19 @@ describe("tab workspace state", () => {
     expect(normalized.tabs.map((tab) => tab.route)).toEqual(["/", "/requests/orders?page=2"]);
     expect(normalized.activeRoute).toBe("/requests/orders?page=2");
   });
+
+  it("drops the removed standalone opportunity tab and refreshes stale titles", () => {
+    const normalized = normalizeWorkspaceState({
+      tabs: [
+        HOME_TAB,
+        { id: "legacy-opportunities", route: "/prospects/opportunities", title: "销售机会", closable: true },
+        { id: "customer-detail", route: "/prospects/prospect-001", title: "销售机会", closable: true },
+      ],
+      activeRoute: "/prospects/opportunities",
+    });
+
+    expect(normalized.tabs.map(tab => tab.route)).toEqual(["/", "/prospects/prospect-001"]);
+    expect(normalized.tabs[1].title).toBe("业务明细");
+    expect(normalized.activeRoute).toBe("/");
+  });
 });

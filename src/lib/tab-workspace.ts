@@ -60,8 +60,11 @@ export function normalizeWorkspaceState(state: WorkspaceState): WorkspaceState {
       new URL(tab.route, "http://local").pathname,
       new URL(tab.route, "http://local").search,
     );
+    // The standalone opportunity module was removed; do not restore its stale
+    // iframe after upgrading. Sales opportunities now live inside prospect detail.
+    if (new URL(route, "http://local").pathname === "/prospects/opportunities") continue;
     if (tabsByRoute.has(route)) continue;
-    const normalizedTab = { ...tab, route, id: getWorkspaceTabId({ ...tab, route }) };
+    const normalizedTab = { ...tab, route, title: getWorkspaceTabTitle(route), id: getWorkspaceTabId({ ...tab, route }) };
     tabsByRoute.set(route, normalizedTab);
   }
   if (!tabsByRoute.has("/")) tabsByRoute.set("/", HOME_TAB);
