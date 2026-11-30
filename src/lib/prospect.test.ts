@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { customerMatchReasons, nextCustomerCode, normalizeProspect, normalizeProspectCustomer, validProspectDate } from "./prospect";
+import { assertProspectStageTransition, customerMatchReasons, nextCustomerCode, normalizeProspect, normalizeProspectCustomer, validProspectDate } from "./prospect";
 import { getRoutePermission, hasPermission, permissionMask } from "./permission-definitions";
 describe("潜在客户与转化",()=>{
   it("整页新建表单及草稿接口要求新增权限",()=>{
@@ -12,4 +12,6 @@ describe("潜在客户与转化",()=>{
   it("自动编码延续现有custom格式并跳过其他编码",()=>{expect(nextCustomerCode(['custom9','custom21','ABC100'])).toBe('custom22');expect(nextCustomerCode([])).toBe('custom1');});
   it("转化可修改抬头，明确留空不回填，账期支持0天",()=>{const value=normalizeProspectCustomer({name:'正式抬头',taxNumber:'',paymentTermDays:0},{name:'原名称',taxNumber:'OLD',contactName:'王先生'});expect(value).toMatchObject({name:'正式抬头',nameCn:'正式抬头',taxNumber:null,contactName:'王先生',paymentTermDays:0,status:'active'});expect(normalizeProspectCustomer({}, {name:'A'}).paymentTermDays).toBe(30);expect(()=>normalizeProspectCustomer({paymentTermDays:-1},{name:'A'})).toThrow();});
   it("跟进按修改权限，转化按确认权限，纳入业务伙伴",()=>{expect(getRoutePermission('/api/prospects/id/convert','POST')).toEqual({moduleKey:'prospects',action:'confirm'});expect(getRoutePermission('/api/prospects/id/followups','POST')).toEqual({moduleKey:'prospects',action:'update'});expect(getRoutePermission('/prospects/id')).toEqual({moduleKey:'prospects',action:'view'});expect(hasPermission({role:'user',grants:{'domain:business-partners':permissionMask({canView:true})}},'prospects','view')).toBe(true);});
+  it("现有与新增潜客默认归属集采，并按阶段校验关键信息",()=>{expect(normalizeProspect({name:"公司A"})).toMatchObject({businessLine:"procurement",salesStage:"named",currency:"USD"});expect(()=>normalizeProspect({name:"公司B",salesStage:"lead"})).toThrow("联系人");expect(normalizeProspect({name:"公司C",salesStage:"opportunity",contactName:"张三",contactPhone:"123",needSummary:"采购GPU",expectedScale:"4台",expectedAmount:86000,expectedCloseDate:"2026-11-30",nextFollowUpDate:"2026-11-28"})).toMatchObject({salesStage:"opportunity",expectedAmount:86000});});
+  it("销售阶段只能逐步前进，不能回退或跳级",()=>{expect(assertProspectStageTransition("named","lead")).toBeUndefined();expect(assertProspectStageTransition("lead","opportunity")).toBeUndefined();expect(()=>assertProspectStageTransition("lead","named")).toThrow("不能回退");expect(()=>assertProspectStageTransition("named","opportunity")).toThrow("不能跳级");});
 });

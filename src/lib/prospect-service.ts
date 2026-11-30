@@ -2,13 +2,24 @@ import { randomUUID } from "node:crypto";
 import type { PoolConnection } from "mysql2/promise";
 import { executeInTransaction, queryRowsInTransaction, queryRowsRaw, withTransaction, type Row } from "./db";
 import type { OperationActor } from "./operation-actor";
-import { customerMatchReasons, nextCustomerCode, normalizeProspect, normalizeProspectCustomer, validProspectDate } from "./prospect";
+import {
+  CRM_BUSINESS_LINE,
+  assertProspectStageTransition,
+  customerMatchReasons,
+  isProspectStage,
+  nextCustomerCode,
+  normalizeProspect,
+  normalizeProspectCustomer,
+  validProspectDate,
+} from "./prospect";
 
 export class ProspectError extends Error {
   constructor(message: string, public status = 400, public candidates: Row[] = []) { super(message); }
 }
 const prospectSelect = `SELECT p.*, DATE_FORMAT(p.lastFollowUpDate,'%Y-%m-%d') AS lastFollowUpDate,
  DATE_FORMAT(p.nextFollowUpDate,'%Y-%m-%d') AS nextFollowUpDate,
+ DATE_FORMAT(p.expectedCloseDate,'%Y-%m-%d') AS expectedCloseDate,
+ DATE_FORMAT(p.stageChangedAt,'%Y-%m-%d %H:%i') AS stageChangedAt,
  DATE_FORMAT(p.convertedAt,'%Y-%m-%d %H:%i') AS convertedAt,
  c.customerCode, c.name AS customerName FROM merge_common_prospects p LEFT JOIN merge_common_customers c ON c.customerId=p.customerId`;
 const customerSelect = "SELECT customerId,customerCode,name,nameCn,nameEn,shortName,taxNumber,country,status FROM merge_common_customers";
@@ -39,12 +50,38 @@ async function insert(connection: PoolConnection, table: string, values: Row) {
 async function audit(connection: PoolConnection, actor: OperationActor, id: string, action: string, detail: unknown) {
   await insert(connection, "merge_common_operation_logs", { logId: randomUUID(), userId: actor.userId, userName: actor.displayName, domainKey: "common", moduleKey: "prospects", action, entityType: "prospects", entityId: id, requestId: randomUUID(), detailJson: JSON.stringify(detail) });
 }
+async function recordStageEvent(
+  connection: PoolConnection,
+  actor: OperationActor,
+  prospect: Row,
+  toStage: string,
+  eventSource = "manual",
+  detail: { relatedType?: string; relatedId?: string; relatedNo?: string; reason?: string } = {},
+) {
+  await insert(connection, "merge_common_crm_stage_events", {
+    id: randomUUID(),
+    prospectId: prospect.id,
+    customerId: prospect.customerId ?? null,
+    businessLine: CRM_BUSINESS_LINE,
+    fromStage: prospect.salesStage ?? null,
+    toStage,
+    eventSource,
+    relatedType: detail.relatedType ?? null,
+    relatedId: detail.relatedId ?? null,
+    relatedNo: detail.relatedNo ?? null,
+    changedByUserId: actor.userId,
+    changedByName: actor.displayName,
+    reason: detail.reason ?? null,
+  });
+}
 export async function listProspects(params: URLSearchParams) {
   const page = Math.max(1, Math.floor(Number(params.get("page")) || 1));
   const pageSize = Math.min(100, Math.max(1, Math.floor(Number(params.get("pageSize")) || 20)));
   const filters = ["1=1"], values: Row = {};
   if (params.get("keyword")?.trim()) { values.keyword = `%${params.get("keyword")!.trim().slice(0,255)}%`; filters.push("(p.name LIKE :keyword OR p.shortName LIKE :keyword OR p.contactName LIKE :keyword OR p.contactPhone LIKE :keyword OR p.ownerName LIKE :keyword OR p.country LIKE :keyword)"); }
-  for (const field of ["status", "customerId"] as const) if (params.get(field)) { filters.push(`p.${field}=:${field}`); values[field] = params.get(field); }
+  for (const field of ["status", "customerId", "salesStage"] as const) if (params.get(field)) { filters.push(`p.${field}=:${field}`); values[field] = params.get(field); }
+  filters.push(`p.businessLine=:businessLine`);
+  values.businessLine = CRM_BUSINESS_LINE;
   const where = filters.join(" AND ");
   const [items, counts] = await Promise.all([
     queryRowsRaw(`${prospectSelect} WHERE ${where} ORDER BY p.updatedAt DESC,p.internalId DESC LIMIT :limit OFFSET :offset`, { ...values, limit: pageSize, offset: (page-1)*pageSize }),
@@ -65,13 +102,37 @@ export async function saveProspect(id: string | null, input: Row, actor: Operati
   await withTransaction(async connection => {
     if (id) {
       const row = await lockProspect(connection, id); assertEditable(row); assertVersion(row, input.version);
-      await executeInTransaction(connection, `UPDATE merge_common_prospects SET ${Object.keys(values).map(k => `\`${k}\`=:${k}`).join(",")},version=version+1,updatedByUserId=:userId,updatedByName=:userName WHERE id=:id`, { ...values, id, userId: actor.userId, userName: actor.displayName });
+      assertProspectStageTransition(row.salesStage ?? "named", values.salesStage);
+      const stageChanged = String(row.salesStage ?? "named") !== String(values.salesStage);
+      await executeInTransaction(connection, `UPDATE merge_common_prospects SET ${Object.keys(values).map(k => `\`${k}\`=:${k}`).join(",")},stageChangedAt=IF(:stageChanged=1,CURRENT_TIMESTAMP,stageChangedAt),version=version+1,updatedByUserId=:userId,updatedByName=:userName WHERE id=:id`, { ...values, id, stageChanged: stageChanged ? 1 : 0, userId: actor.userId, userName: actor.displayName });
+      if (stageChanged) await recordStageEvent(connection, actor, row, String(values.salesStage), "manual", { reason: "保存销售阶段" });
     } else {
-      await insert(connection,"merge_common_prospects",{ ...values, id: recordId, ownerName: values.ownerName || actor.displayName, createdByUserId: actor.userId, createdByName: actor.displayName, updatedByUserId: actor.userId, updatedByName: actor.displayName });
+      const created = { ...values, id: recordId, ownerName: values.ownerName || actor.displayName, stageChangedAt: new Date(), createdByUserId: actor.userId, createdByName: actor.displayName, updatedByUserId: actor.userId, updatedByName: actor.displayName };
+      await insert(connection,"merge_common_prospects",created);
+      await recordStageEvent(connection, actor, created, String(values.salesStage), "manual", { reason: "新建潜在客户" });
     }
     await audit(connection, actor, recordId, id ? "update" : "create", { name: values.name, status: values.status });
   });
   return getProspect(recordId);
+}
+export async function advanceProspectStage(id: string, input: Row, actor: OperationActor) {
+  const toStage = String(input.toStage ?? "");
+  if (!isProspectStage(toStage)) throw new ProspectError("目标销售阶段只能选择名单、线索或商机");
+  await withTransaction(async connection => {
+    const row = await lockProspect(connection, id);
+    assertEditable(row);
+    assertVersion(row, input.version);
+    assertProspectStageTransition(row.salesStage ?? "named", toStage);
+    const values = normalizeProspect({ ...row, ...input, salesStage: toStage });
+    await executeInTransaction(
+      connection,
+      "UPDATE merge_common_prospects SET salesStage=:salesStage,stageChangedAt=CURRENT_TIMESTAMP,version=version+1,updatedByUserId=:userId,updatedByName=:userName WHERE id=:id",
+      { salesStage: toStage, id, userId: actor.userId, userName: actor.displayName },
+    );
+    await recordStageEvent(connection, actor, row, toStage, "manual", { reason: String(input.reason ?? "推进销售阶段") });
+    await audit(connection, actor, id, "stage_change", { fromStage: row.salesStage ?? "named", toStage, values: { needSummary: values.needSummary, expectedScale: values.expectedScale, expectedAmount: values.expectedAmount } });
+  });
+  return getProspect(id);
 }
 export async function addProspectFollowup(id: string, input: Row, actor: OperationActor) {
   const content = String(input.content ?? "").trim();
@@ -132,6 +193,7 @@ export async function convertProspect(id: string, input: Row, actor: OperationAc
       }
       await executeInTransaction(connection,"UPDATE merge_common_prospects SET status='converted',customerId=:customerId,convertedAt=CURRENT_TIMESTAMP,convertedByName=:userName,version=version+1,updatedByUserId=:userId,updatedByName=:userName WHERE id=:id",{id,customerId,userId:actor.userId,userName:actor.displayName});
       await audit(connection,actor,id,"confirm",{mode:input.mode,customerId,reason:"转为客户"});
+      await recordStageEvent(connection, actor, prospect, "converted", "conversion", { relatedType: "customer", relatedId: customerId, reason: "签约转为正式客户" });
       return {customerId,alreadyConverted:false};
     });
   }catch(error){

@@ -4,7 +4,7 @@ import { REQUEST_TYPE_OPTIONS } from "./request-type";
 import { INSTANCE_MODEL_TYPE_OPTIONS } from "./instance-model-type";
 import { REQUEST_REMOTE_STATUS_OPTIONS } from "./request-remote-status";
 import { purchaseOrderPlanFieldSpecs, purchaseOrderSnFieldSpecs } from "./purchase-order-demand-plan-fields";
-import { PROSPECT_STATUSES } from "./prospect";
+import { PROSPECT_STAGES, PROSPECT_STATUSES } from "./prospect";
 
 export type FieldType = "text" | "number" | "money" | "percentage" | "date" | "datetime" | "boolean" | "switch" | "textarea" | "select" | "lineType" | "signature";
 
@@ -348,8 +348,12 @@ export const entityConfigs: EntityConfig[] = [
   {
     key: "prospects", title: "潜在客户", table: "merge_common_prospects", primaryKey: "id",
     navGroup: "业务伙伴", route: "/prospects", detailRoute: "/prospects", genericListDisabled: true,
-    description: "维护潜在客户、跟进记录和资料，合作确定后转为客户。",
-    listFields: [{ key: "name", label: "公司名称" }, { key: "status", label: "跟进状态", type: "select", options: [...PROSPECT_STATUSES] }],
+    description: "维护集采潜在客户的名单、线索、商机、跟进记录和资料，签约后转为客户。",
+    listFields: [
+      { key: "name", label: "公司名称" },
+      { key: "salesStage", label: "销售阶段", type: "select", options: [...PROSPECT_STAGES] },
+      { key: "status", label: "跟进状态", type: "select", options: [...PROSPECT_STATUSES] },
+    ],
     formFields: [], filters: [],
   },
   {

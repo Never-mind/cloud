@@ -4,13 +4,13 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import { ArrowLeft, Building2, Download, Edit3, FileUp, ListChecks, Plus, RefreshCw, Save, Trash2, UserRoundCheck, type LucideIcon } from "lucide-react";
-import { PROSPECT_STATUSES } from "@/lib/prospect";
+import { PROSPECT_STAGES, PROSPECT_STATUSES, nextProspectStage, prospectStageRank } from "@/lib/prospect";
 import { formatDisplayValue } from "@/lib/display-format";
 import { buildDetailRoute, getReturnTo } from "@/lib/client-list-navigation";
 import { broadcastMasterDataChanged } from "@/lib/workspace-events";
 import { Button, IconButton, IconLink, Input, Panel, Select, Textarea } from "./ui";
 import { confirmDialog, notify } from "./app-dialog";
-import { ProspectBaseFields, ProspectConversion, prospectJson, prospectLabel, prospectRequest, type ProspectRow, type ProspectCapabilities } from "./prospect-forms";
+import { ProspectBaseFields, ProspectConversion, prospectJson, prospectLabel, prospectRequest, prospectStageLabel, type ProspectRow, type ProspectCapabilities } from "./prospect-forms";
 
 type Detail = { prospect: ProspectRow; followups: ProspectRow[]; capabilities: ProspectCapabilities };
 type Attachment = { attachmentId: string; fileName: string; fileSize: number; uploadedAt?: string | null };
@@ -117,20 +117,34 @@ function ProspectArchive({ id }: { id: string }) {
       if (!busy && await confirmDialog("当前填写的内容尚未保存，确定离开吗？")) router.push(back);
     }
   }
+  function beginStageEdit(stage: "lead" | "opportunity") {
+    if (!data || data.prospect.status === "converted" || !data.capabilities.update) return;
+    const currentStage = String(data.prospect.salesStage || "named");
+    const targetRank = prospectStageRank(stage);
+    const currentRank = prospectStageRank(currentStage);
+    if (targetRank > currentRank + 1) return;
+    setDraft({ ...data.prospect, salesStage: targetRank < currentRank ? currentStage : stage });
+    setEditing(true);
+    setNotice("");
+    setError("");
+  }
 
   if (!data) return <Panel className="p-10 text-center text-sm"><p role={error ? "alert" : undefined}>{error || "正在加载潜在客户档案…"}</p>{error ? <Button className="mt-4" onClick={() => void load()}>重试</Button> : null}</Panel>;
   const row = data.prospect, cap = data.capabilities, converted = row.status === "converted";
+  const currentStage = String(row.salesStage || "named");
+  const nextStage = nextProspectStage(currentStage);
   const locked = busy || loading || followup;
   const childLocked = locked || editing || isCreate;
   return <Panel>
     <header className="flex flex-wrap items-center gap-3 border-b border-line-soft px-5 py-4">
       <Link className="inline-flex h-9 w-9 items-center justify-center rounded border border-line bg-white text-ink-2 hover:border-primary hover:text-primary" href={back} onClick={goBack} aria-label="返回潜在客户" title="返回潜在客户"><ArrowLeft size={17} /></Link>
-      <div className="min-w-0"><div className="flex flex-wrap items-center gap-3"><h1 className="text-xl font-medium text-ink">{isCreate ? "新建潜在客户" : row.name}</h1>{!isCreate ? <ProspectStatus status={row.status} /> : null}</div><p className="mt-1 text-xs text-ink-3">{isCreate ? "新建档案" : `潜在客户档案 · 负责人：${row.ownerName || "—"}`}</p></div>
+      <div className="min-w-0"><div className="flex flex-wrap items-center gap-3"><h1 className="text-xl font-medium text-ink">{isCreate ? "新建潜在客户" : row.name}</h1>{!isCreate ? <span className="inline-flex rounded bg-info-soft px-2 py-1 text-xs text-primary">{prospectStageLabel(row.salesStage)}</span> : null}</div><p className="mt-1 text-xs text-ink-3">{isCreate ? "新建档案" : `潜在客户档案 · 负责人：${row.ownerName || "—"}`}</p></div>
       <div className="ml-auto flex flex-wrap items-center gap-2">
         {!isCreate ? <div className="mr-2 text-xs text-ink-3"><span>创建 {formatDisplayValue(row.createdAt, "datetime")}</span><span className="ml-3">更新 {formatDisplayValue(row.updatedAt, "datetime")}</span></div> : null}
         {editing ? <><Button disabled={locked} onClick={cancelEditing}>取消</Button><Button tone="primary" type="submit" form="prospect-master-form" disabled={locked}><Save size={15} />{busy ? "保存中…" : "保存"}</Button></> : <>
           {!converted && cap.update ? <Button tone="primary" disabled={locked} onClick={() => { setNotice(""); setError(""); setEditing(true); }}><Edit3 size={15} />修改</Button> : null}
-          {!converted && row.status !== "closed" && cap.convert && (cap.createCustomer || cap.viewCustomer) ? <Button disabled={locked} onClick={() => setConverting(true)}><UserRoundCheck size={15} />转为客户</Button> : null}
+          {!converted && currentStage !== "opportunity" && nextStage && cap.update ? <Button disabled={locked} onClick={() => beginStageEdit(nextStage === "lead" ? "lead" : "opportunity")}><Save size={15}/>推进到{prospectStageLabel(nextStage)}</Button> : null}
+          {!converted && row.status !== "closed" && cap.convert && (cap.createCustomer || cap.viewCustomer) ? <Button disabled={locked || currentStage !== "opportunity"} onClick={() => setConverting(true)}><UserRoundCheck size={15} />签约并转客户</Button> : null}
           {!converted && cap.delete ? <IconButton disabled={locked} label="删除潜在客户" icon={<Trash2 size={15} />} tone="danger" onClick={() => void remove()} /> : null}
         </>}
         <IconButton size="default" label="刷新" disabled={locked || editing} icon={<RefreshCw size={15} />} onClick={() => void load()} />
@@ -142,6 +156,27 @@ function ProspectArchive({ id }: { id: string }) {
     <nav className="flex overflow-x-auto border-b border-line-soft bg-white px-5" aria-label="档案分区">
       {sections.map(section => <a key={section.id} href={`#${section.id}`} onClick={() => setActiveSection(section.id)} aria-current={activeSection === section.id ? "location" : undefined} className={`mr-7 whitespace-nowrap border-b-2 px-1 py-3 text-sm ${activeSection === section.id ? "border-primary text-primary" : "border-transparent text-ink-2 hover:text-primary"}`}>{section.label}</a>)}
     </nav>
+    {!isCreate && !converted ? <div className="border-b border-line-soft bg-surface-2 px-4 pt-4"><div className="grid overflow-hidden rounded border border-line-soft bg-white md:grid-cols-3">{PROSPECT_STAGES.map((stage, index) => <div className={`border-b border-line-soft p-3 last:border-b-0 md:border-b-0 md:border-r ${index === prospectStageRank(currentStage) ? "bg-info-soft" : index < prospectStageRank(currentStage) ? "bg-surface-2" : "bg-white"}`} key={stage.value}><div className={`text-xs font-medium ${index <= prospectStageRank(currentStage) ? "text-primary" : "text-ink-3"}`}>{stage.label}</div><div className="mt-1 text-xs text-ink-3">{index < prospectStageRank(currentStage) ? "已完成" : index === prospectStageRank(currentStage) ? "当前阶段" : "待进入"}</div></div>)}</div></div> : null}
+    {!isCreate && !converted ? <div className="grid gap-3 border-b border-line-soft bg-surface-2 p-4 md:grid-cols-3">
+      <StageEntryCard
+        title="录入线索资料"
+        description="联系人、电话或邮箱、初步需求和下次跟进日期"
+        disabled={childLocked}
+        onClick={() => beginStageEdit("lead")}
+      />
+      <StageEntryCard
+        title="录入商机资料"
+        description="产品场景、预计规模、金额、签约日期"
+        disabled={childLocked || currentStage === "named"}
+        onClick={() => beginStageEdit("opportunity")}
+      />
+      <StageEntryCard
+        title="签约并转客户"
+        description="客户PO或合同生效后，将潜客转为正式客户"
+        disabled={childLocked || currentStage !== "opportunity" || converted}
+        onClick={() => setConverting(true)}
+      />
+    </div> : null}
     <ArchiveSection id="basic-info" title="基础资料" icon={Building2}>
       <form id="prospect-master-form" onSubmit={save}>
         <ProspectBaseFields draft={draft} editing={editing && !busy} onChange={(key, value) => setDraft(previous => ({ ...previous, [key]: value }))} />
@@ -172,6 +207,19 @@ function ArchiveSection({ id, title, icon: Icon, children, action }: { id: strin
 
 function ProspectStatus({ status }: { status: unknown }) {
   return <span className={`inline-flex rounded px-2 py-1 text-xs ${status === "converted" ? "bg-success-soft text-success" : status === "closed" ? "bg-surface-2 text-ink-3" : "bg-info-soft text-primary"}`}>{prospectLabel(status)}</span>;
+}
+
+function StageEntryCard({ title, description, disabled, onClick }: {
+  title: string;
+  description: string;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return <div className="rounded border border-line-soft bg-white p-4">
+    <div className="font-medium text-ink">{title}</div>
+    <p className="mt-1 min-h-10 text-xs leading-5 text-ink-3">{description}</p>
+    <Button className="mt-3" disabled={disabled} onClick={onClick}>{title}</Button>
+  </div>;
 }
 
 function FollowupForm({ row, onClose, onSaved, onBusy }: { row: ProspectRow; onClose: () => void; onSaved: (saved: Pick<Detail, "prospect" | "followups">) => void; onBusy: (busy: boolean) => void }) {

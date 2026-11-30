@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { PROSPECT_STATUSES } from "@/lib/prospect";
+import { PROSPECT_CURRENCIES, PROSPECT_STAGES, PROSPECT_STATUSES } from "@/lib/prospect";
 import { Modal } from "./modal";
 import { Button, Input, Select, Textarea } from "./ui";
 import { SearchSelect } from "./search-select";
@@ -17,13 +17,24 @@ export async function prospectRequest(path:string,options:RequestInit={}) {
 }
 export function prospectJson(method:string,value:unknown):RequestInit {return {method,headers:{"Content-Type":"application/json"},body:JSON.stringify(value)};}
 export const prospectLabel=(status:unknown)=>PROSPECT_STATUSES.find(s=>s.value===status)?.label||String(status||"—");
-type Field={key:string;label:string;type?:string;required?:boolean;wide?:boolean;maxLength?:number};
+export const prospectStageLabel=(stage:unknown)=>PROSPECT_STAGES.find(s=>s.value===stage)?.label||String(stage||"名单");
+type Field={key:string;label:string;type?:string;required?:boolean;wide?:boolean;maxLength?:number;max?:number;options?:Array<{label:string;value:string}>};
 const basicFields:Field[]=[
   {key:"name",label:"公司名称",required:true},{key:"nameEn",label:"英文名称"},{key:"shortName",label:"简称"},{key:"country",label:"国家/地区",maxLength:100},
-  {key:"city",label:"城市",maxLength:100},{key:"taxNumber",label:"税号",maxLength:100},{key:"contactName",label:"联系人"},{key:"contactPhone",label:"联系电话",maxLength:100},
-  {key:"contactEmail",label:"联系邮箱",type:"email"},{key:"address",label:"地址",wide:true},
+  {key:"city",label:"城市",maxLength:100},{key:"taxNumber",label:"税号",maxLength:100},{key:"address",label:"地址",wide:true},
 ];
-const customerFields:Field[]=[...basicFields,{key:"taxRegime",label:"税制（Régimen Fiscal）"},{key:"postCode",label:"发票地址邮编",maxLength:32},{key:"paymentTermDays",label:"默认开票账期（天）",type:"number"},{key:"businessTypes",label:"合作业务"},{key:"website",label:"官网",maxLength:500},{key:"remark",label:"客户备注",type:"textarea",wide:true}];
+const leadFields:Field[]=[
+  {key:"contactName",label:"联系人",required:true},{key:"contactPhone",label:"联系电话",maxLength:100},
+  {key:"contactEmail",label:"联系邮箱",type:"email"},{key:"nextFollowUpDate",label:"下次跟进日期",type:"date",required:true},
+  {key:"needSummary",label:"初步需求 / 业务场景",type:"textarea",required:true,wide:true},
+];
+const opportunityFields:Field[]=[
+  {key:"expectedScale",label:"预计规模 / 数量",required:true},
+  {key:"expectedAmount",label:"预计金额",type:"number",required:true,max:999999999999},
+  {key:"currency",label:"币种",type:"select",required:true,options:PROSPECT_CURRENCIES.map(currency=>({label:currency,value:currency}))},
+  {key:"expectedCloseDate",label:"预计签约日期",type:"date",required:true},
+];
+const customerFields:Field[]=[...basicFields,{key:"contactName",label:"联系人"},{key:"contactPhone",label:"联系电话",maxLength:100},{key:"contactEmail",label:"联系邮箱",type:"email"},{key:"taxRegime",label:"税制（Régimen Fiscal）"},{key:"postCode",label:"发票地址邮编",maxLength:32},{key:"paymentTermDays",label:"默认开票账期（天）",type:"number"},{key:"businessTypes",label:"合作业务"},{key:"website",label:"官网",maxLength:500},{key:"remark",label:"客户备注",type:"textarea",wide:true}];
 function Fields({ fields, draft, onChange, disabled = false, wideClass = "sm:col-span-2" }: {
   fields: Field[];
   draft: ProspectRow;
@@ -34,7 +45,8 @@ function Fields({ fields, draft, onChange, disabled = false, wideClass = "sm:col
   return <>{fields.map(field => <label className={field.wide ? wideClass : "block"} key={field.key}>
     <span className="mb-1.5 block text-xs text-ink-2">{field.label}{field.required ? <span className="ml-1 text-danger">*</span> : null}</span>
     {field.type === "textarea" ? <Textarea className="w-full disabled:bg-canvas disabled:text-ink-2" disabled={disabled} maxLength={10000} rows={3} value={String(draft[field.key] ?? "")} onChange={e => onChange(field.key, e.target.value)} /> :
-      <Input className="w-full disabled:bg-canvas disabled:text-ink-2" disabled={disabled} maxLength={field.maxLength ?? (field.key === "address" ? 10000 : 255)} type={field.type || "text"} required={field.required} min={field.type === 'number' ? 0 : undefined} max={field.type === 'number' ? 3650 : undefined} step={field.type === 'number' ? 1 : undefined} value={String(draft[field.key] ?? "")} onChange={e => onChange(field.key, e.target.value)} />}
+      field.type === "select" ? <Select className="w-full disabled:text-ink-2" disabled={disabled} required={field.required} value={String(draft[field.key] ?? "")} onChange={e=>onChange(field.key,e.target.value)}>{field.options?.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</Select> :
+      <Input className="w-full disabled:bg-canvas disabled:text-ink-2" disabled={disabled} maxLength={field.maxLength ?? (field.key === "address" ? 10000 : 255)} type={field.type || "text"} required={field.required} min={field.type === 'number' ? 0 : undefined} max={field.max} step={field.type === 'number' ? (field.key === 'expectedAmount' ? 0.01 : 1) : undefined} value={String(draft[field.key] ?? "")} onChange={e => onChange(field.key, e.target.value)} />}
   </label>)}</>;
 }
 
@@ -43,16 +55,19 @@ export function ProspectBaseFields({ draft, editing, onChange }: {
   editing: boolean;
   onChange: (key: string, value: string) => void;
 }) {
+  const stage=String(draft.salesStage||"named");
   return <div className="grid gap-x-5 gap-y-4 md:grid-cols-2 lg:grid-cols-4">
     <Fields fields={basicFields.filter(field => field.key !== "address")} draft={draft} disabled={!editing} onChange={onChange} />
     <Fields fields={[{ key: "source", label: "客户来源" }, { key: "ownerName", label: "负责人" }]} draft={draft} disabled={!editing} onChange={onChange} />
+    <Fields fields={[{key:"salesStage",label:"销售阶段",type:"select",required:true,options:PROSPECT_STAGES.map(stage=>({label:stage.label,value:stage.value}))}]} draft={draft} disabled={!editing} onChange={onChange}/>
     <label className="block"><span className="mb-1.5 block text-xs text-ink-2">跟进状态</span>
       <Select className="w-full disabled:text-ink-2" disabled={!editing} value={String(draft.status || "new")} onChange={e => onChange("status", e.target.value)}>
         {PROSPECT_STATUSES.filter(status => status.value !== "converted" || draft.status === "converted").map(status => <option key={status.value} value={status.value}>{status.label}</option>)}
       </Select>
     </label>
     <Fields fields={[{ key: "lastFollowUpDate", label: "最近跟进日期", type: "date" }]} draft={draft} disabled onChange={onChange} />
-    <Fields fields={[{ key: "nextFollowUpDate", label: "下次跟进日期", type: "date" }, { key: "address", label: "地址", wide: true, type: "textarea" }, { key: "remark", label: "备注", wide: true, type: "textarea" }]} draft={draft} disabled={!editing} onChange={onChange} wideClass="md:col-span-2" />
+    {stage !== "named" ? <><Fields fields={leadFields} draft={draft} disabled={!editing} onChange={onChange} wideClass="md:col-span-2"/>{stage === "opportunity" ? <Fields fields={opportunityFields} draft={draft} disabled={!editing} onChange={onChange}/> : null}</> : null}
+    <Fields fields={[{ key: "address", label: "地址", wide: true, type: "textarea" }, { key: "remark", label: "备注", wide: true, type: "textarea" }]} draft={draft} disabled={!editing} onChange={onChange} wideClass="md:col-span-2" />
   </div>;
 }
 

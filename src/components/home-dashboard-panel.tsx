@@ -170,8 +170,8 @@ export function HomeDashboardPanel() {
   }, [data.instanceReceipt]);
 
   return (
-    <Panel className="mb-5">
-      <div className="flex flex-wrap items-center gap-3 border-b border-line-soft px-4 py-3">
+    <Panel className="mb-5 flex flex-col gap-4">
+      <div className="order-1 flex flex-wrap items-center gap-3 border-b border-line-soft px-4 py-3">
         <div>
           <h2 className="text-base font-medium text-ink">经营汇总面板</h2>
           <p className="mt-1 text-xs text-ink-3">查看算力服务费、集采项目及华为云客户营收和毛利。</p>
@@ -199,8 +199,8 @@ export function HomeDashboardPanel() {
         </div>
       </div>
 
-      {loadError ? <p className="px-4 py-3 text-sm text-red-600" role="alert">{loadError}</p> : null}
-      <DomainCard accent="#409eff" hint="服务费 · 最近 3 个月" title="算力系统">
+      {loadError ? <p className="order-2 px-4 py-3 text-sm text-red-600" role="alert">{loadError}</p> : null}
+      <DomainCard accent="#409eff" className="order-5" hint="服务费 · 最近 3 个月" title="算力系统">
       <div className="grid gap-4 p-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
         <div className="min-w-0">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -226,7 +226,7 @@ export function HomeDashboardPanel() {
       </div>
       </DomainCard>
 
-      <div className="mt-5 grid gap-4 lg:grid-cols-2">
+      <div className="order-3 grid gap-4 lg:grid-cols-2">
         <DomainCard
           accent="#67c23a"
           className="lg:col-span-2"
@@ -304,6 +304,7 @@ export function HomeDashboardPanel() {
 
       <DomainCard
         accent="#7c5cff"
+        className="order-4"
         title="华为云业务"
         hint="客户营收（未税） / 毛利（未税） · USD"
       >
