@@ -4,6 +4,9 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button, Input, Panel } from "./ui";
+import { Modal } from "./modal";
+
+type PipelinePreviewItem = { id: string; title: string; subtitle: string; meta: string; href: string };
 
 type PipelineOverview = {
   current: {
@@ -34,6 +37,7 @@ type PipelineOverview = {
     contract: number;
     currency: string;
   };
+  previews: Record<"named" | "lead" | "opportunity" | "contract" | "received" | "repeat" | "upgrade", PipelinePreviewItem[]>;
   filters: {
     businessLine: string;
     businessLineLabel: string;
@@ -61,6 +65,8 @@ const funnelStages = [
   ["projects", "正式项目客户", "contractToProject"],
 ] as const;
 
+const stageColors = ["#ff5b5b", "#f6a623", "#f2c84b", "#18c8a0", "#2f7df6", "#5b62de", "#8b57d5"];
+
 function percent(value: number) {
   return `${(value * 100).toFixed(1)}%`;
 }
@@ -82,6 +88,7 @@ export function CrmHomeSalesPipeline() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
+  const [expandedStage, setExpandedStage] = useState<keyof PipelineOverview["current"] | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -116,43 +123,68 @@ export function CrmHomeSalesPipeline() {
       </div>
     </div>
     {error ? <div className="border-b border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger" role="alert">{error}</div> : null}
-    <div className="grid gap-5 p-4 xl:grid-cols-[minmax(0,1.05fr)_minmax(460px,0.95fr)]">
-      <div>
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="text-sm font-medium text-ink">当前管道</div>
-          <div className="text-xs text-ink-3">当前停留数量 · 集采</div>
-        </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
-          {currentStages.map(([key,label])=><div className="rounded border border-line-soft bg-surface-2 p-3" key={key}>
-            <div className="text-xs text-ink-3">{label}</div>
-            <div className="mt-1 text-2xl font-medium tabular-nums text-ink">{loading ? "—" : data?.current[key] ?? 0}</div>
-          </div>)}
-        </div>
-        <div className="mt-4 grid gap-3 border-t border-line-soft pt-4 sm:grid-cols-3">
-          <div><div className="text-xs text-ink-3">商机预计金额</div><div className="mt-1 font-medium text-ink">{amount(data?.amounts.opportunity ?? 0, data?.amounts.currency ?? "USD")}</div></div>
-          <div><div className="text-xs text-ink-3">已回款金额</div><div className="mt-1 font-medium text-ink">{amount(data?.amounts.contract ?? 0, data?.amounts.currency ?? "USD")}</div></div>
-          <div><div className="text-xs text-ink-3">整体转化率</div><div className="mt-1 font-medium text-ink">{percent(data?.conversionRates.overall ?? 0)}</div></div>
+    <div className="space-y-4 p-4">
+      <div className="overflow-x-auto rounded border border-line-soft bg-white">
+        <div className="grid min-w-[1050px] grid-cols-7 divide-x divide-line-soft">
+          {currentStages.map(([key,label], stageIndex) => {
+            const items = data?.previews?.[key] ?? [];
+            const visibleItems = items.slice(0, 2);
+            const total = data?.current[key] ?? 0;
+            return <div className="min-h-[180px] min-w-0 p-3" key={key}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2"><span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{background: stageColors[stageIndex]}}/><span className="truncate text-sm font-medium text-ink">{label}</span></div>
+                <span className="text-xs tabular-nums text-ink-3">{loading ? "—" : total}</span>
+              </div>
+              <div className="mt-3 space-y-2">
+                {visibleItems.map(item => <PipelineItemCard item={item} key={item.id}/>)}
+                {!visibleItems.length && !loading ? <div className="rounded border border-dashed border-line-soft p-3 text-center text-xs text-ink-3">暂无记录</div> : null}
+              </div>
+              {items.length > visibleItems.length || total > items.length ? <button className="mt-3 text-xs text-primary hover:underline" type="button" onClick={() => setExpandedStage(key)}>查看全部 {Math.max(total, items.length)} 条 →</button> : null}
+            </div>;
+          })}
         </div>
       </div>
-      <div className="rounded border border-line-soft p-4">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.58fr)]">
+        <div className="rounded border border-line-soft p-4">
+          <div className="text-sm font-medium text-ink">阶段概览</div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            <div><div className="text-xs text-ink-3">商机预计金额</div><div className="mt-1 font-medium text-ink">{amount(data?.amounts.opportunity ?? 0, data?.amounts.currency ?? "USD")}</div></div>
+            <div><div className="text-xs text-ink-3">已回款金额</div><div className="mt-1 font-medium text-ink">{amount(data?.amounts.contract ?? 0, data?.amounts.currency ?? "USD")}</div></div>
+            <div><div className="text-xs text-ink-3">整体转化率</div><div className="mt-1 font-medium text-ink">{percent(data?.conversionRates.overall ?? 0)}</div></div>
+          </div>
+        </div>
+        <div className="rounded border border-line-soft p-4">
         <div className="flex items-center justify-between gap-2"><div className="text-sm font-medium text-ink">转化沙漏</div><div className="text-xs text-ink-3">{from} ~ {to}</div></div>
         <CrmHourglass data={data} loading={loading}/>
         <div className="mt-4 flex flex-wrap gap-2 text-xs">
           <Link className="text-primary" href="/prospects">查看潜在客户 →</Link>
           <Link className="text-primary" href="/po/settlement-projects">查看正式项目 →</Link>
         </div>
+        </div>
       </div>
     </div>
+    {expandedStage ? <PipelineStageModal stage={expandedStage} items={data?.previews?.[expandedStage] ?? []} total={data?.current[expandedStage] ?? 0} onClose={() => setExpandedStage(null)}/> : null}
   </Panel>;
 }
 
-const calloutPositions = [
-  { side: "left", top: "16%", line: [205, 112, 152, 112] },
-  { side: "right", top: "34%", line: [472, 207, 525, 207] },
-  { side: "left", top: "52%", line: [292, 294, 238, 294] },
-  { side: "right", top: "69%", line: [408, 363, 462, 363] },
-  { side: "left", top: "87%", line: [326, 448, 272, 448] },
-] as const;
+function PipelineItemCard({ item }: { item: PipelinePreviewItem }) {
+  return <Link className="block rounded border border-line-soft bg-white p-2.5 transition-colors hover:border-primary hover:bg-info-soft/30" href={item.href}>
+    <div className="line-clamp-2 text-xs font-medium leading-5 text-ink">{item.title}</div>
+    <div className="mt-1 line-clamp-2 text-[11px] leading-4 text-ink-3">{item.subtitle}</div>
+    <div className="mt-1 line-clamp-1 text-[11px] text-primary">{item.meta}</div>
+  </Link>;
+}
+
+function PipelineStageModal({ stage, items, total, onClose }: { stage: keyof PipelineOverview["current"]; items: PipelinePreviewItem[]; total: number; onClose: () => void }) {
+  const label = currentStages.find(([key]) => key === stage)?.[1] ?? stage;
+  return <Modal title={`${label}清单`} description={`当前筛选条件下共 ${total} 条`} widthClass="max-w-2xl" onClose={onClose} footer={<Button onClick={onClose}>关闭</Button>}>
+    <div className="space-y-2">
+      {items.map(item => <PipelineItemCard item={item} key={item.id}/>)}
+      {!items.length ? <p className="rounded border border-line-soft p-8 text-center text-sm text-ink-3">暂无记录</p> : null}
+      {total > items.length ? <p className="pt-2 text-center text-xs text-ink-3">当前显示前 {items.length} 条，请通过对应客户档案继续查看。</p> : null}
+    </div>
+  </Modal>;
+}
 
 function CrmHourglass({ data, loading }: { data: PipelineOverview | null; loading: boolean }) {
   const stages = funnelStages.map(([key, label, rateKey], index) => ({
@@ -161,42 +193,15 @@ function CrmHourglass({ data, loading }: { data: PipelineOverview | null; loadin
     value: data?.funnel[key] ?? 0,
     rate: index === 0 ? null : data?.conversionRates[rateKey] ?? 0,
   }));
-  const colors = ["#0b0b62", "#0d218e", "#0757ad", "#009dd2", "#8bc541"];
-  return <div className="mt-2">
-    <div className="relative mx-auto aspect-[7/5] w-full max-w-[680px]" aria-label="集采CRM转化沙漏">
-      <svg className="absolute inset-0 h-full w-full overflow-visible" viewBox="0 0 700 500" role="img" aria-labelledby="crm-funnel-title crm-funnel-desc">
-        <title id="crm-funnel-title">集采 CRM 客户转化沙漏</title>
-        <desc id="crm-funnel-desc">从潜在客户到线索、商机、成交和正式项目的客户数量与转化率</desc>
-        <defs>
-          <linearGradient id="crm-funnel-cap" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#11177a"/><stop offset="1" stopColor="#060657"/></linearGradient>
-          <linearGradient id="crm-funnel-one" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#111b83"/><stop offset="1" stopColor="#080862"/></linearGradient>
-          <linearGradient id="crm-funnel-two" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1731ac"/><stop offset="1" stopColor="#102181"/></linearGradient>
-          <linearGradient id="crm-funnel-three" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#086bc0"/><stop offset="1" stopColor="#0753a5"/></linearGradient>
-          <linearGradient id="crm-funnel-four" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#00b8df"/><stop offset="1" stopColor="#0798cc"/></linearGradient>
-          <linearGradient id="crm-funnel-result" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#9bd34e"/><stop offset="1" stopColor="#7fbb35"/></linearGradient>
-          <filter id="crm-funnel-shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="5" stdDeviation="5" floodColor="#1d2b52" floodOpacity="0.12"/></filter>
-        </defs>
-        <g filter="url(#crm-funnel-shadow)">
-          <ellipse cx="350" cy="57" rx="238" ry="23" fill="url(#crm-funnel-cap)"/>
-          <path d="M117 72 C188 112 512 112 583 72 L482 175 C443 194 257 194 218 175 Z" fill="url(#crm-funnel-one)"/>
-          <path d="M228 185 C270 199 430 199 472 185 L441 259 C416 272 284 272 259 259 Z" fill="url(#crm-funnel-two)"/>
-          <path d="M268 270 C296 281 404 281 432 270 L411 330 C394 340 306 340 289 330 Z" fill="url(#crm-funnel-three)"/>
-          <path d="M297 341 C314 349 386 349 403 341 L386 391 C373 399 327 399 314 391 Z" fill="url(#crm-funnel-four)"/>
-          <path d="M300 403 L400 403 L350 495 Z" fill="url(#crm-funnel-result)"/>
-        </g>
-        {calloutPositions.map((position,index) => <g key={position.side+index}>
-          <line x1={position.line[0]} y1={position.line[1]} x2={position.line[2]} y2={position.line[3]} stroke={colors[index]} strokeWidth="1.5"/>
-          <circle cx={position.line[0]} cy={position.line[1]} r="5" fill={colors[index]}/>
-        </g>)}
-      </svg>
-      {calloutPositions.map((position,index) => {
-        const stage = stages[index];
-        return <div className={`absolute w-[20%] text-[10px] leading-[1.35] sm:text-xs ${position.side === "left" ? "left-0 text-right" : "right-0 text-left"}`} style={{top:position.top}} key={stage.key}>
-          <div className="font-semibold text-ink">{stage.label}</div>
-          <div className="mt-0.5 text-ink-2">{loading ? "—" : `${stage.value} 个客户`}</div>
-          {stage.rate !== null ? <div className="text-ink-3">转化 {percent(stage.rate)}</div> : <div className="text-ink-3">统计基数</div>}
-        </div>;
-      })}
-    </div>
+  const colors = ["#f45f63", "#f4a51c", "#efc643", "#16c89b", "#5365e8"];
+  const widths = ["100%", "88%", "76%", "64%", "52%"];
+  return <div className="mx-auto mt-3 w-full max-w-[440px] space-y-2.5" aria-label="集采CRM转化沙漏">
+    {stages.map((stage,index) => <div className="mx-auto transition-all" style={{width:widths[index]}} key={stage.key}>
+      <div className="flex h-11 items-center gap-2 rounded-full px-2.5 text-white shadow-sm" style={{background:`linear-gradient(100deg,${colors[index]},${colors[index]}dd)`}}>
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/10 text-xs font-semibold">{String(index+1).padStart(2,"0")}</span>
+        <span className="min-w-0 flex-1 truncate text-xs font-medium">{stage.label}<span className="ml-2 opacity-80">{loading ? "—" : stage.value} 个</span></span>
+        <span className="shrink-0 text-sm font-semibold tabular-nums">{stage.rate === null ? "100%" : percent(stage.rate)}</span>
+      </div>
+    </div>)}
   </div>;
 }
