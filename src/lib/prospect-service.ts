@@ -79,15 +79,28 @@ export async function listProspects(params: URLSearchParams) {
   const pageSize = Math.min(100, Math.max(1, Math.floor(Number(params.get("pageSize")) || 20)));
   const filters = ["1=1"], values: Row = {};
   if (params.get("keyword")?.trim()) { values.keyword = `%${params.get("keyword")!.trim().slice(0,255)}%`; filters.push("(p.name LIKE :keyword OR p.shortName LIKE :keyword OR p.contactName LIKE :keyword OR p.contactPhone LIKE :keyword OR p.ownerName LIKE :keyword OR p.country LIKE :keyword)"); }
-  for (const field of ["status", "customerId", "salesStage"] as const) if (params.get(field)) { filters.push(`p.${field}=:${field}`); values[field] = params.get(field); }
+  for (const field of ["status", "customerId"] as const) if (params.get(field)) { filters.push(`p.${field}=:${field}`); values[field] = params.get(field); }
+  const stage = params.get("salesStage") ?? params.get("stage");
+  if (stage) { filters.push("p.salesStage=:salesStage"); values.salesStage = stage; }
   filters.push(`p.businessLine=:businessLine`);
   values.businessLine = CRM_BUSINESS_LINE;
   const where = filters.join(" AND ");
-  const [items, counts] = await Promise.all([
+  const [items, counts, stageCounts] = await Promise.all([
     queryRowsRaw(`${prospectSelect} WHERE ${where} ORDER BY p.updatedAt DESC,p.internalId DESC LIMIT :limit OFFSET :offset`, { ...values, limit: pageSize, offset: (page-1)*pageSize }),
     queryRowsRaw<{ total: number }>(`SELECT COUNT(*) total FROM merge_common_prospects p WHERE ${where}`, values),
+    queryRowsRaw<{ salesStage: string; total: number }>(
+      `SELECT salesStage, COUNT(*) AS total
+         FROM merge_common_prospects
+        WHERE businessLine=:businessLine
+          AND customerId IS NULL
+          AND status NOT IN ('converted','closed')
+        GROUP BY salesStage`,
+      { businessLine: CRM_BUSINESS_LINE },
+    ),
   ]);
-  return { items, total: Number(counts[0].total), page, pageSize };
+  const stageTotals: Record<string, number> = { named: 0, lead: 0, opportunity: 0 };
+  for (const row of stageCounts) stageTotals[String(row.salesStage)] = Number(row.total ?? 0);
+  return { items, total: Number(counts[0].total), page, pageSize, stageCounts: stageTotals };
 }
 export async function getProspect(id: string) {
   const [rows, followups] = await Promise.all([
