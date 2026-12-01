@@ -327,9 +327,13 @@ export async function listEntityRows(config: EntityConfig, searchParams: URLSear
     ...(financePartyEntityKeys.has(config.key) ? ["supplierId", "undertakingUnitId", "customerId"] : []),
   ]));
   const displayOnlyFields = config.key === "customer-pos"
-    ? new Set(["undertakingUnitName", "customerName"])
+    ? new Set(["undertakingUnitName", "customerName", "opportunityName"])
     : config.key === "quotations"
-      ? new Set(["contractingUnitName", "customerName", "settlementProjectNo", "settlementProjectId"])
+      ? new Set(["contractingUnitName", "customerName", "opportunityName", "settlementProjectNo", "settlementProjectId"])
+      : config.key === "settlement-projects"
+        ? new Set(["opportunityName"])
+        : config.key === "customers"
+          ? new Set(["cooperationCount"])
       : config.key === "history-quotations"
         ? new Set(["customerId"])
         : config.key === "customer-product-aliases"
@@ -381,12 +385,22 @@ export async function listEntityRows(config: EntityConfig, searchParams: URLSear
     )
     .concat(config.key === "customer-pos"
       ? config.listFields
-        .filter((field) => ["undertakingUnitName", "customerName"].includes(field.key))
+        .filter((field) => ["undertakingUnitName", "customerName", "opportunityName"].includes(field.key))
         .map((field) => `${getEntityDisplayFieldExpression(config, field.key)} AS ${quoteIdentifier(field.key)}`)
       : [])
     .concat(config.key === "quotations"
       ? config.listFields
-        .filter((field) => ["contractingUnitName", "customerName"].includes(field.key))
+        .filter((field) => ["contractingUnitName", "customerName", "opportunityName"].includes(field.key))
+        .map((field) => `${getEntityDisplayFieldExpression(config, field.key)} AS ${quoteIdentifier(field.key)}`)
+      : [])
+    .concat(config.key === "settlement-projects"
+      ? config.listFields
+        .filter((field) => field.key === "opportunityName")
+        .map((field) => `${getEntityDisplayFieldExpression(config, field.key)} AS ${quoteIdentifier(field.key)}`)
+      : [])
+    .concat(config.key === "customers"
+      ? config.listFields
+        .filter((field) => field.key === "cooperationCount")
         .map((field) => `${getEntityDisplayFieldExpression(config, field.key)} AS ${quoteIdentifier(field.key)}`)
       : [])
     /**
@@ -987,6 +1001,9 @@ function getEntityDisplayFieldExpression(config: EntityConfig, field: string, sh
     if (field === "customerName") {
       return `(SELECT COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), ${source}customerId) FROM merge_common_customers customer WHERE customer.customerId = ${source}customerId OR customer.customerCode = ${source}customerId LIMIT 1)`;
     }
+    if (field === "opportunityName") {
+      return `(SELECT opportunity.name FROM merge_common_crm_opportunities opportunity WHERE opportunity.id = ${source}opportunityId LIMIT 1)`;
+    }
   }
   if (config.key === "customer-product-aliases" && field === "customerName") {
     const display = customerDisplaySql("customer", `${source}customerId`, `${source}customerName`);
@@ -1002,6 +1019,9 @@ function getEntityDisplayFieldExpression(config: EntityConfig, field: string, sh
     if (field === "customerName") {
       return `(SELECT COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), ${source}customerId) FROM merge_common_customers customer WHERE customer.customerId = ${source}customerId OR customer.customerCode = ${source}customerId LIMIT 1)`;
     }
+    if (field === "opportunityName") {
+      return `(SELECT opportunity.name FROM merge_common_crm_opportunities opportunity WHERE opportunity.id = ${source}opportunityId LIMIT 1)`;
+    }
   }
   /**
    * 项目结算等实体也有"承接单位"列（字段名 contractingUnitName，关联 contractingUnitId），
@@ -1012,6 +1032,12 @@ function getEntityDisplayFieldExpression(config: EntityConfig, field: string, sh
   }
   if (config.key === "history-quotations" && field === "customerId") {
     return `(SELECT COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), ${source}customerId) FROM merge_common_customers customer WHERE customer.customerId = ${source}customerId OR customer.customerCode = ${source}customerId LIMIT 1)`;
+  }
+  if (config.key === "settlement-projects" && field === "opportunityName") {
+    return `(SELECT opportunity.name FROM merge_common_crm_opportunities opportunity WHERE opportunity.id = ${source}opportunityId LIMIT 1)`;
+  }
+  if (config.key === "customers" && field === "cooperationCount") {
+    return `(SELECT COUNT(*) FROM merge_po_settlement_projects project WHERE project.customerId = ${source}customerId)`;
   }
   if (config.key === "service-fee-snapshots") {
     if (field === "undertakingUnitName") {
@@ -1298,8 +1324,14 @@ export async function getEntityRow(config: EntityConfig, id: string) {
   const locator = await resolveEntityLocator(config, id);
   const locatorField = quoteIdentifier(locator.field);
   const derivedRequestType = getEntityDisplayFieldExpression(config, "requestType");
-  const detailDisplayFields = config.key === "quotations"
-    ? ["contractingUnitName", "customerName"]
+  const detailDisplayFields = config.key === "customers"
+    ? ["cooperationCount"]
+    : config.key === "customer-pos"
+      ? ["undertakingUnitName", "customerName", "opportunityName"]
+    : config.key === "quotations"
+    ? ["contractingUnitName", "customerName", "opportunityName"]
+      : config.key === "settlement-projects"
+        ? ["opportunityName"]
     : config.key === "history-quotations"
       ? ["customerId"]
       : config.key === "customer-product-aliases"

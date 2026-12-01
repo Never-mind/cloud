@@ -188,5 +188,14 @@ export function buildPipelinePreviews(input: {
   }
   output.received = receivedItems;
   output.repeat = repeatItems;
+  output.upgrade = open
+    .filter(row => {
+      const account = accountById.get(String(row.prospectId));
+      const customerId = String(account?.customerId ?? row.customerId ?? "");
+      return customerId && (projectsByCustomer.get(customerId) ?? []).some(project =>
+        new Date(String(project.createdAt)).getTime() < new Date(String(row.createdAt)).getTime(),
+      );
+    })
+    .map(row => ({ ...opportunityItem(row), meta: `存量客户新增机会 · ${opportunityItem(row).meta}` }));
   return Object.fromEntries(Object.entries(output).map(([key, items]) => [key, items.slice(0, 200)])) as PipelinePreviews;
 }

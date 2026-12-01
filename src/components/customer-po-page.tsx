@@ -64,6 +64,7 @@ const listFields = [
   { key: "deliveryDate", label: "交付日期", sortable: true, filterable: true, type: "date" },
   { key: "currency", label: "币种", sortable: true, filterable: true },
   { key: "status", label: "状态", sortable: true, filterable: true },
+  { key: "opportunityName", label: "关联商机" },
   { key: "quotationNo", label: "关联报价单" },
 ] as const;
 
@@ -100,7 +101,7 @@ const itemColumnClasses: Record<string, string> = {
   remark: "w-[120px]",
 };
 
-const emptyMaster = (): Row => ({
+const emptyMaster = (overrides: Row = {}): Row => ({
   poNo: "",
   projectName: "",
   undertakingUnitId: "",
@@ -110,6 +111,9 @@ const emptyMaster = (): Row => ({
   currency: "USD",
   status: "draft",
   remark: "",
+  opportunityId: "",
+  opportunityName: "",
+  ...overrides,
 });
 
 function emptyItem(lineNo: number, currency: string): Row {
@@ -262,7 +266,7 @@ export function CustomerPoListPage({ config }: { config: EntityConfig }) {
         </div>
         {error ? <div className="border-b border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger">{error}</div> : null}
         <StickyTable className="table-scroll table-viewport overflow-auto" tableKey="customer-pos-list">
-          <table className="min-w-[1500px] border-collapse text-sm">
+          <table className="min-w-[1660px] border-collapse text-sm">
             <thead className="bg-canvas text-ink"><tr>{listFields.map((field) => <th className="whitespace-nowrap border-b border-r border-line-soft px-3 py-3 text-left font-medium" key={field.key}><TableColumnMenu column={field} filterValues={columnFilters[field.key] ?? []} loadOptions={(optionKeyword) => loadOptions(field.key, optionKeyword)} onFilter={(values) => { setPage(1); setColumnFilters((current) => ({ ...current, [field.key]: values })); }} onSort={(order) => { setPage(1); setSortField(field.key); setSortOrder(order); }} sortOrder={sortField === field.key ? sortOrder : ""} /></th>)}<th className="whitespace-nowrap sticky right-0 border-b border-line-soft bg-canvas px-3 py-3 text-left font-medium">操作</th></tr></thead>
             <tbody>
               {loading ? <tr><td className="px-4 py-12 text-center text-ink-3" colSpan={listFields.length + 1}><TableSkeleton /></td></tr> : rows.map((row) => {
@@ -300,7 +304,13 @@ export function CustomerPoDetailPage({ config, id }: { config: EntityConfig; id:
 
   async function load() {
     if (isNew) {
-      const draft = emptyMaster();
+      const draft = emptyMaster({
+        projectName: searchParams.get("projectName") ?? "",
+        customerId: searchParams.get("customerId") ?? "",
+        customerName: searchParams.get("customerName") ?? "",
+        opportunityId: searchParams.get("opportunityId") ?? "",
+        opportunityName: searchParams.get("opportunityName") ?? "",
+      });
       setMaster(draft);
       setMasterDraft(draft);
       setItems([]);
@@ -581,6 +591,7 @@ export function CustomerPoDetailPage({ config, id }: { config: EntityConfig; id:
           <label><span className="mb-1 block text-xs text-ink-2">交付日期</span><Input className="w-full" disabled={!editing} type="date" value={formatDateInputValue(masterDraft.deliveryDate)} onChange={(event) => updateMaster("deliveryDate", event.target.value)} /></label>
           <label><span className="mb-1 block text-xs text-ink-2">币种</span><Input className="w-full" disabled={!editing} value={String(masterDraft.currency ?? "USD")} onChange={(event) => updateMaster("currency", event.target.value)} /></label>
           <label><span className="mb-1 block text-xs text-ink-2">状态</span><div className="flex h-9 items-center text-sm text-ink-2">{formatPoStatus(masterDraft.status)}</div></label>
+          {String(masterDraft.opportunityId ?? "") ? <label className="md:col-span-2"><span className="mb-1 block text-xs text-ink-2">关联CRM商机</span><div className="flex h-9 items-center rounded border border-line-soft bg-surface-2 px-3 text-sm text-ink-2">{String(masterDraft.opportunityName ?? masterDraft.opportunityId)}</div></label> : null}
           <label className="md:col-span-2 lg:col-span-4"><span className="mb-1 block text-xs text-ink-2">备注</span><Textarea className="w-full" disabled={!editing} value={String(masterDraft.remark ?? "")} onChange={(event) => updateMaster("remark", event.target.value)} /></label>
         </div>
       </Panel>

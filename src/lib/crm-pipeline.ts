@@ -79,6 +79,7 @@ export function buildCrmPipelineSnapshot(input: {
     return created >= from && created <= to;
   });
   const accountIds = new Set(accountCohort.map(account => account.id));
+  const accountById = new Map(accountCohort.map(account => [account.id, account]));
   const opportunities = input.opportunities.filter(opportunity => {
     const created = new Date(opportunity.createdAt).getTime();
     return accountIds.has(opportunity.prospectId) && created >= from && created <= to;
@@ -101,6 +102,12 @@ export function buildCrmPipelineSnapshot(input: {
   const customerIds = [...new Set(accountCohort.map(account => account.customerId).filter((value): value is string => Boolean(value)))];
   const receivedCustomers = customerIds.filter(customerId => (projectsByCustomer.get(customerId) ?? []).some(project => project.receivedRevenueUsd > 0));
   const repeatCustomers = customerIds.filter(customerId => (projectsByCustomer.get(customerId) ?? []).length >= 2);
+  const upgradeOpportunities = openOpportunities.filter(opportunity => {
+    const customerId = String(accountById.get(opportunity.prospectId)?.customerId ?? opportunity.customerId ?? "");
+    return customerId && (projectsByCustomer.get(customerId) ?? []).some(project =>
+      new Date(project.createdAt).getTime() < new Date(opportunity.createdAt).getTime(),
+    );
+  });
 
   const leadIds = new Set(opportunities
     .filter(opportunity => opportunity.salesStage !== "named" || reached.has(`${opportunity.id}:lead`))
@@ -138,7 +145,7 @@ export function buildCrmPipelineSnapshot(input: {
       contract: wonIds.size,
       received: receivedCustomers.length,
       repeat: repeatCustomers.length,
-      upgrade: 0,
+      upgrade: upgradeOpportunities.length,
     },
     funnel: {
       prospects: accountCohort.length,

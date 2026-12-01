@@ -524,6 +524,16 @@ async function main() {
     "projectName",
     "`projectName` VARCHAR(255) NULL COMMENT 'project name' AFTER `poNo`",
   );
+  await addColumnIfMissing(
+    "merge_po_customer_pos",
+    "opportunityId",
+    "`opportunityId` VARCHAR(64) NULL COMMENT 'CRM opportunity id' AFTER `quotationNo`",
+  );
+  await addIndexIfMissing(
+    "merge_po_customer_pos",
+    "idx_po_customer_pos_opportunity",
+    "KEY `idx_po_customer_pos_opportunity` (`opportunityId`)",
+  );
   await addIndexIfMissing(
     "merge_po_customer_pos",
     "idx_po_customer_pos_undertaking_unit",
@@ -546,6 +556,7 @@ async function main() {
 
   for (const [columnName, ddl] of [
     ["projectName", "`projectName` VARCHAR(255) NULL COMMENT 'project name' AFTER `quotationNo`"],
+    ["opportunityId", "`opportunityId` VARCHAR(64) NULL COMMENT 'CRM opportunity id'"],
     ["exchangeRateUsd", "`exchangeRateUsd` DECIMAL(18, 8) NOT NULL DEFAULT 6.82"],
     ["exchangeRateMxn", "`exchangeRateMxn` DECIMAL(18, 8) NOT NULL DEFAULT 0.06"],
     ["capitalCostRate", "`capitalCostRate` DECIMAL(10, 6) NOT NULL DEFAULT 6"],
@@ -569,11 +580,26 @@ async function main() {
   ] as const) {
     await addColumnIfMissing("merge_po_quotations", columnName, ddl);
   }
+  await addIndexIfMissing(
+    "merge_po_quotations",
+    "idx_po_quotations_opportunity",
+    "KEY `idx_po_quotations_opportunity` (`opportunityId`)",
+  );
 
   await addColumnIfMissing(
     "merge_po_settlement_projects",
     "projectName",
     "`projectName` VARCHAR(255) NULL COMMENT 'project name' AFTER `quotationNo`",
+  );
+  await addColumnIfMissing(
+    "merge_po_settlement_projects",
+    "opportunityId",
+    "`opportunityId` VARCHAR(64) NULL COMMENT 'CRM opportunity id' AFTER `quotationNo`",
+  );
+  await addIndexIfMissing(
+    "merge_po_settlement_projects",
+    "idx_po_settlement_projects_opportunity",
+    "KEY `idx_po_settlement_projects_opportunity` (`opportunityId`)",
   );
   await addColumnIfMissing(
     "merge_po_settlement_projects",

@@ -20,27 +20,43 @@ async function main() {
     addColumn("currency", "VARCHAR(8) NOT NULL DEFAULT 'USD' COMMENT '预计金额币种'", "expectedAmount");
     addColumn("expectedCloseDate", "DATE NULL COMMENT '预计签约日期'", "currency");
     addColumn("stageChangedAt", "DATETIME NULL COMMENT '最近销售阶段变更时间'", "expectedCloseDate");
-    const followupColumns = new Set(
-      (await queryRowsRaw<{ Field: string }>("SHOW COLUMNS FROM merge_common_prospect_followups")).map((column) => String(column.Field)),
-    );
-    if (!followupColumns.has("opportunityId")) statements.push("ALTER TABLE merge_common_prospect_followups ADD COLUMN opportunityId VARCHAR(64) NULL COMMENT '所属销售机会' AFTER prospectId");
-    const eventColumns = new Set(
-      (await queryRowsRaw<{ Field: string }>("SHOW COLUMNS FROM merge_common_crm_stage_events")).map((column) => String(column.Field)),
-    );
-    if (!eventColumns.has("opportunityId")) statements.push("ALTER TABLE merge_common_crm_stage_events ADD COLUMN opportunityId VARCHAR(64) NULL COMMENT '所属销售机会' AFTER prospectId");
-    const opportunityColumns = new Set(
-      (await queryRowsRaw<{ Field: string }>("SHOW COLUMNS FROM merge_common_crm_opportunities")).map((column) => String(column.Field)),
-    );
-    if (!opportunityColumns.has("lostReason")) statements.push("ALTER TABLE merge_common_crm_opportunities ADD COLUMN lostReason VARCHAR(500) NULL COMMENT '机会终止原因' AFTER lostAt");
+    const tableExists = async (table: string) => (await queryRowsRaw("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:table", { table })).length > 0;
+    const followupsExist = await tableExists("merge_common_prospect_followups");
+    const followupColumns = new Set(followupsExist
+      ? (await queryRowsRaw<{ Field: string }>("SHOW COLUMNS FROM merge_common_prospect_followups")).map((column) => String(column.Field))
+      : []);
+    if (followupsExist && !followupColumns.has("opportunityId")) statements.push("ALTER TABLE merge_common_prospect_followups ADD COLUMN opportunityId VARCHAR(64) NULL COMMENT '所属销售机会' AFTER prospectId");
+    const eventsExist = await tableExists("merge_common_crm_stage_events");
+    const eventColumns = new Set(eventsExist
+      ? (await queryRowsRaw<{ Field: string }>("SHOW COLUMNS FROM merge_common_crm_stage_events")).map((column) => String(column.Field))
+      : []);
+    if (eventsExist && !eventColumns.has("opportunityId")) statements.push("ALTER TABLE merge_common_crm_stage_events ADD COLUMN opportunityId VARCHAR(64) NULL COMMENT '所属销售机会' AFTER prospectId");
+    const opportunitiesExist = await tableExists("merge_common_crm_opportunities");
+    const opportunityColumns = new Set(opportunitiesExist
+      ? (await queryRowsRaw<{ Field: string }>("SHOW COLUMNS FROM merge_common_crm_opportunities")).map((column) => String(column.Field))
+      : []);
+    if (opportunitiesExist && !opportunityColumns.has("lostReason")) statements.push("ALTER TABLE merge_common_crm_opportunities ADD COLUMN lostReason VARCHAR(500) NULL COMMENT '机会终止原因' AFTER lostAt");
+    for (const [table, after] of [
+      ["merge_po_customer_pos", "quotationNo"],
+      ["merge_po_quotations", "sourcePoNo"],
+      ["merge_po_settlement_projects", "quotationNo"],
+    ] as const) {
+      const tableExists = await queryRowsRaw("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:table", { table });
+      if (!tableExists.length) continue;
+      const columns = new Set((await queryRowsRaw<{ Field: string }>(`SHOW COLUMNS FROM ${table}`)).map((column) => String(column.Field)));
+      if (!columns.has("opportunityId")) statements.push(`ALTER TABLE ${table} ADD COLUMN opportunityId VARCHAR(64) NULL COMMENT '关联CRM销售机会' AFTER ${after}`);
+      const indexes = new Set((await queryRowsRaw<{ Key_name: string }>(`SHOW INDEX FROM ${table}`)).map((row) => String(row.Key_name)));
+      if (!indexes.has("idx_opportunity")) statements.push(`ALTER TABLE ${table} ADD INDEX idx_opportunity (opportunityId)`);
+    }
     const columns = await queryRowsRaw("SHOW COLUMNS FROM merge_common_customers LIKE 'paymentTermDays'");
     if (!columns.length) statements.push("ALTER TABLE merge_common_customers ADD COLUMN paymentTermDays INT NULL COMMENT '默认开票账期天数，空值按30天'");
     const indexes = new Set((await queryRowsRaw<{ Key_name: string }>("SHOW INDEX FROM merge_common_prospects")).map((row) => String(row.Key_name)));
     if (!indexes.has("idx_prospect_stage")) statements.push("ALTER TABLE merge_common_prospects ADD INDEX idx_prospect_stage (businessLine,salesStage,updatedAt)");
     if (!indexes.has("idx_prospect_owner_stage")) statements.push("ALTER TABLE merge_common_prospects ADD INDEX idx_prospect_owner_stage (ownerName,salesStage)");
-    const followupIndexes = new Set((await queryRowsRaw<{ Key_name: string }>("SHOW INDEX FROM merge_common_prospect_followups")).map((row) => String(row.Key_name)));
-    if (!followupIndexes.has("idx_prospect_followups_opportunity")) statements.push("ALTER TABLE merge_common_prospect_followups ADD INDEX idx_prospect_followups_opportunity (opportunityId,followedOn)");
-    const eventIndexes = new Set((await queryRowsRaw<{ Key_name: string }>("SHOW INDEX FROM merge_common_crm_stage_events")).map((row) => String(row.Key_name)));
-    if (!eventIndexes.has("idx_crm_stage_event_opportunity")) statements.push("ALTER TABLE merge_common_crm_stage_events ADD INDEX idx_crm_stage_event_opportunity (opportunityId,occurredAt)");
+    const followupIndexes = new Set(followupsExist ? (await queryRowsRaw<{ Key_name: string }>("SHOW INDEX FROM merge_common_prospect_followups")).map((row) => String(row.Key_name)) : []);
+    if (followupsExist && !followupIndexes.has("idx_prospect_followups_opportunity")) statements.push("ALTER TABLE merge_common_prospect_followups ADD INDEX idx_prospect_followups_opportunity (opportunityId,followedOn)");
+    const eventIndexes = new Set(eventsExist ? (await queryRowsRaw<{ Key_name: string }>("SHOW INDEX FROM merge_common_crm_stage_events")).map((row) => String(row.Key_name)) : []);
+    if (eventsExist && !eventIndexes.has("idx_crm_stage_event_opportunity")) statements.push("ALTER TABLE merge_common_crm_stage_events ADD INDEX idx_crm_stage_event_opportunity (opportunityId,occurredAt)");
     statements.push(
       `INSERT INTO merge_common_crm_opportunities
          (id,opportunityNo,prospectId,customerId,businessLine,name,source,ownerName,

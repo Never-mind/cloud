@@ -12,7 +12,8 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ po
   const masters = await queryRows<Row>(
     `SELECT po.*,
             ${undertakingUnitNameExpression} AS undertakingUnitName,
-            ${customerNameExpression} AS customerName
+            ${customerNameExpression} AS customerName,
+            opportunity.name AS opportunityName
        FROM merge_po_customer_pos po
        LEFT JOIN merge_common_undertaking_units unit
          ON unit.undertakingUnitId = po.undertakingUnitId
@@ -21,6 +22,8 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ po
        LEFT JOIN merge_common_customers customer
          ON customer.customerId = po.customerId
          OR customer.customerCode = po.customerId
+       LEFT JOIN merge_common_crm_opportunities opportunity
+         ON opportunity.id = po.opportunityId
       WHERE po.id = :id
       LIMIT 1`,
     { id },

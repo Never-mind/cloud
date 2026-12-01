@@ -23,6 +23,8 @@ type SettlementProject = {
   projectNo: string;
   quotationId: string;
   quotationNo: string;
+  opportunityId: string | null;
+  opportunityName: string | null;
   projectName: string | null;
   customerId: string | null;
   customerName: string | null;
@@ -228,6 +230,7 @@ type ProjectQuotation = {
   contractingUnitId: string | null;
   contractingUnitName: string | null;
   sourcePoId: string | null;
+  opportunityId: string | null;
   remark: string | null;
   currency: string | null;
   exchangeRateUsd: number | null;
@@ -633,6 +636,7 @@ const settlementListExpressions: Record<string, string> = {
 
 const settlementListFrom = `merge_po_settlement_projects p
   LEFT JOIN merge_common_customers c ON c.customerId = p.customerId OR c.customerCode = p.customerId
+  LEFT JOIN merge_common_crm_opportunities opportunity ON opportunity.id = p.opportunityId
   LEFT JOIN merge_common_undertaking_units u
     ON u.undertakingUnitId = p.contractingUnitId
     OR u.undertakingUnitCode = p.contractingUnitId
@@ -692,6 +696,7 @@ export async function listSettlementProjects(params: URLSearchParams) {
     `SELECT p.*, ${quotedPurchaseCostExpression} AS quotedPurchaseCostUsd,
             ${quotedSalesRevenueExpression} AS quotedSalesRevenueUsd,
             ${projectCustomerDisplay} AS customerName,
+            opportunity.name AS opportunityName,
             COALESCE(NULLIF(u.shortName, ''), NULLIF(u.entityName, ''), NULLIF(u.name, ''), NULLIF(p.contractingUnitName, ''), p.contractingUnitId, '') AS contractingUnitName
        FROM ${settlementListFrom}
       ${where} ${getTableSort(params, settlementListExpressions) || "ORDER BY p.createdAt DESC, p.id DESC"} LIMIT :limit OFFSET :offset`,
@@ -705,7 +710,7 @@ export async function ensureSettlementProjectForQuotation(quotationId: string, a
     `SELECT q.id, q.quotationNo, q.projectName, q.customerId, ${quotationCustomerDisplay} AS customerName,
             q.contractingUnitId,
             COALESCE(NULLIF(u.shortName, ''), NULLIF(u.entityName, ''), NULLIF(u.name, ''), q.contractingUnitId, '') AS contractingUnitName,
-            q.sourcePoId, q.remark, q.currency, q.exchangeRateUsd, q.exchangeRateMxn, q.status
+            q.sourcePoId, q.opportunityId, q.remark, q.currency, q.exchangeRateUsd, q.exchangeRateMxn, q.status
        FROM merge_po_quotations q
        LEFT JOIN merge_common_customers c ON c.customerId = q.customerId OR c.customerCode = q.customerId
        LEFT JOIN merge_common_undertaking_units u
@@ -720,8 +725,11 @@ export async function ensureSettlementProjectForQuotation(quotationId: string, a
   if (quotation.status !== "confirmed") throw new Error("只有已确认报价单才能生成项目结算");
   const existing = await queryRows<SettlementProject>("SELECT * FROM merge_po_settlement_projects WHERE quotationId = :quotationId LIMIT 1", { quotationId: quotation.id });
   if (existing[0]) {
-    if (!text(existing[0].projectName) && text(quotation.projectName)) {
-      await execute("UPDATE merge_po_settlement_projects SET projectName = :projectName WHERE id = :id", { id: existing[0].id, projectName: quotation.projectName });
+    if ((!text(existing[0].projectName) && text(quotation.projectName)) || (quotation.opportunityId && !existing[0].opportunityId)) {
+      await execute(
+        "UPDATE merge_po_settlement_projects SET projectName=COALESCE(NULLIF(projectName,''),:projectName),opportunityId=COALESCE(opportunityId,:opportunityId) WHERE id=:id",
+        { id: existing[0].id, projectName: quotation.projectName, opportunityId: quotation.opportunityId },
+      );
     }
     return recalculateProject(existing[0].id);
   }
@@ -745,11 +753,11 @@ export async function ensureSettlementProjectForQuotation(quotationId: string, a
   const audit = actorFields(actor, "create");
   await execute(
     `INSERT INTO merge_po_settlement_projects
-      (id, projectNo, quotationId, quotationNo, projectName, customerId, customerName, contractingUnitId, contractingUnitName, remark,
+      (id, projectNo, quotationId, quotationNo, projectName, customerId, customerName, contractingUnitId, contractingUnitName, opportunityId, remark,
        exchangeRateUsd, exchangeRateMxn, quotedPurchaseCostUsd, quotedSalesRevenueUsd, status,
        createdByUserId, createdByName, updatedByUserId, updatedByName)
      VALUES
-      (:id, :projectNo, :quotationId, :quotationNo, :projectName, :customerId, :customerName, :contractingUnitId, :contractingUnitName, :remark,
+      (:id, :projectNo, :quotationId, :quotationNo, :projectName, :customerId, :customerName, :contractingUnitId, :contractingUnitName, :opportunityId, :remark,
         :exchangeRateUsd, :exchangeRateMxn, 0, 0, 'purchasing', :createdByUserId, :createdByName, :updatedByUserId, :updatedByName)`,
     {
       id: projectId,
@@ -761,6 +769,7 @@ export async function ensureSettlementProjectForQuotation(quotationId: string, a
       customerName: quotation.customerName,
       contractingUnitId: quotation.contractingUnitId,
       contractingUnitName: quotation.contractingUnitName,
+      opportunityId: quotation.opportunityId,
       remark: quotation.remark,
       exchangeRateUsd: numeric(quotation.exchangeRateUsd) || 1,
       exchangeRateMxn: numeric(quotation.exchangeRateMxn) || 1,
