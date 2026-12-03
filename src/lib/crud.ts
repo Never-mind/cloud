@@ -999,7 +999,12 @@ function getEntityDisplayFieldExpression(config: EntityConfig, field: string, sh
       return `(SELECT COALESCE(NULLIF(unit.shortName, ''), NULLIF(unit.entityName, ''), NULLIF(unit.name, ''), NULLIF(unit.undertakingUnitCode, ''), ${source}undertakingUnitId) FROM merge_common_undertaking_units unit WHERE unit.undertakingUnitId = ${source}undertakingUnitId OR unit.undertakingUnitCode = ${source}undertakingUnitId OR unit.entityCode = ${source}undertakingUnitId LIMIT 1)`;
     }
     if (field === "customerName") {
-      return `(SELECT COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), ${source}customerId) FROM merge_common_customers customer WHERE customer.customerId = ${source}customerId OR customer.customerCode = ${source}customerId LIMIT 1)`;
+      return `COALESCE(
+        (SELECT COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, '')) FROM merge_common_customers customer WHERE customer.customerId = ${source}customerId OR customer.customerCode = ${source}customerId LIMIT 1),
+        (SELECT COALESCE(NULLIF(prospect.shortName, ''), NULLIF(prospect.name, ''), NULLIF(prospect.id, '')) FROM merge_common_prospects prospect WHERE prospect.id = ${source}prospectId LIMIT 1),
+        NULLIF(${source}customerId, ''),
+        ''
+      )`;
     }
     if (field === "opportunityName") {
       return `(SELECT opportunity.name FROM merge_common_crm_opportunities opportunity WHERE opportunity.id = ${source}opportunityId LIMIT 1)`;
@@ -1017,7 +1022,12 @@ function getEntityDisplayFieldExpression(config: EntityConfig, field: string, sh
       return `(SELECT COALESCE(NULLIF(unit.shortName, ''), NULLIF(unit.entityName, ''), NULLIF(unit.name, ''), NULLIF(unit.undertakingUnitCode, ''), ${source}contractingUnitId) FROM merge_common_undertaking_units unit WHERE unit.undertakingUnitId = ${source}contractingUnitId OR unit.undertakingUnitCode = ${source}contractingUnitId OR unit.entityCode = ${source}contractingUnitId LIMIT 1)`;
     }
     if (field === "customerName") {
-      return `(SELECT COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), ${source}customerId) FROM merge_common_customers customer WHERE customer.customerId = ${source}customerId OR customer.customerCode = ${source}customerId LIMIT 1)`;
+      return `COALESCE(
+        (SELECT COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, '')) FROM merge_common_customers customer WHERE customer.customerId = ${source}customerId OR customer.customerCode = ${source}customerId LIMIT 1),
+        (SELECT COALESCE(NULLIF(prospect.shortName, ''), NULLIF(prospect.name, ''), NULLIF(prospect.id, '')) FROM merge_common_prospects prospect WHERE prospect.id = ${source}prospectId LIMIT 1),
+        NULLIF(${source}customerId, ''),
+        ''
+      )`;
     }
     if (field === "opportunityName") {
       return `(SELECT opportunity.name FROM merge_common_crm_opportunities opportunity WHERE opportunity.id = ${source}opportunityId LIMIT 1)`;

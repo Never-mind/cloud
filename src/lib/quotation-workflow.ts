@@ -13,6 +13,7 @@ type CustomerPoRow = {
   customerId: string | null;
   currency: string | null;
   opportunityId: string | null;
+  prospectId: string | null;
 };
 
 type CustomerPoItemRow = {
@@ -40,6 +41,7 @@ type QuotationRow = {
   sourcePoId: string | null;
   sourcePoNo: string | null;
   opportunityId: string | null;
+  prospectId: string | null;
   currency: string | null;
   totalAmount: number | null;
   totalProfit: number | null;
@@ -162,7 +164,7 @@ export async function recalculateQuotationSummary(quotationIdOrNo: string, actor
 export async function createQuotationFromCustomerPo(poId: string, actor: OperationActor | null = null) {
   const [pos] = await Promise.all([
     queryRows<CustomerPoRow>(
-      `SELECT id, poNo, projectName, undertakingUnitId, customerId, currency, opportunityId
+      `SELECT id, poNo, projectName, undertakingUnitId, customerId, currency, opportunityId, prospectId
          FROM merge_po_customer_pos
         WHERE id = :poId OR poNo = :poId
         LIMIT 1`,
@@ -172,16 +174,17 @@ export async function createQuotationFromCustomerPo(poId: string, actor: Operati
   const customerPo = pos[0];
   if (!customerPo) throw new Error("客户PO不存在");
   const existing = await queryRows<QuotationRow>(
-    `SELECT id, quotationNo, customerId, contractingUnitId, sourcePoId, sourcePoNo, opportunityId, currency, totalAmount, totalProfit, grossMarginRate, status
+    `SELECT id, quotationNo, customerId, contractingUnitId, sourcePoId, sourcePoNo, opportunityId, prospectId, currency, totalAmount, totalProfit, grossMarginRate, status
        FROM merge_po_quotations
       WHERE sourcePoId = :sourcePoId OR sourcePoNo = :sourcePoNo
       LIMIT 1`,
     { sourcePoId: customerPo.id, sourcePoNo: customerPo.poNo },
   );
   if (existing[0]) {
-    if (customerPo.opportunityId && !existing[0].opportunityId) {
-      await execute("UPDATE merge_po_quotations SET opportunityId=:opportunityId WHERE id=:id", {
+    if ((customerPo.opportunityId && !existing[0].opportunityId) || (customerPo.prospectId && !existing[0].prospectId)) {
+      await execute("UPDATE merge_po_quotations SET opportunityId=COALESCE(opportunityId,:opportunityId),prospectId=COALESCE(prospectId,:prospectId) WHERE id=:id", {
         opportunityId: customerPo.opportunityId,
+        prospectId: customerPo.prospectId,
         id: existing[0].id,
       });
     }
@@ -271,14 +274,14 @@ export async function createQuotationFromCustomerPo(poId: string, actor: Operati
   const quotationParams = { ...quotationDefaults, ...calculation };
   await execute(
     `INSERT INTO merge_po_quotations
-      (id, quotationNo, projectName, customerId, contractingUnitId, sourcePoId, sourcePoNo, opportunityId, currency,
+      (id, quotationNo, projectName, customerId, contractingUnitId, sourcePoId, sourcePoNo, opportunityId, prospectId, currency,
        exchangeRateUsd, exchangeRateMxn, capitalCostRate, accountPeriod, badDebtRate,
        customsFeeRate, vatOverseas, markupRate, seaFreightRate, airFreightRate, nomFee,
        customsMiscFee, lastMileFee, storageOperationFee, implementationFee, publicFeeTotal,
        totalCifUsd, totalDdpUsd, totalRevenueUsd, totalProfitUsd, totalAmount, totalProfit,
        grossMarginRate, status, createdByUserId, createdByName, updatedByUserId, updatedByName)
      VALUES
-      (:id, :quotationNo, :projectName, :customerId, :contractingUnitId, :sourcePoId, :sourcePoNo, :opportunityId, :currency,
+      (:id, :quotationNo, :projectName, :customerId, :contractingUnitId, :sourcePoId, :sourcePoNo, :opportunityId, :prospectId, :currency,
        :exchangeRateUsd, :exchangeRateMxn, :capitalCostRate, :accountPeriod, :badDebtRate,
        :customsFeeRate, :vatOverseas, :markupRate, :seaFreightRate, :airFreightRate, :nomFee,
        :customsMiscFee, :lastMileFee, :storageOperationFee, :implementationFee, :publicFeeTotal,
@@ -293,6 +296,7 @@ export async function createQuotationFromCustomerPo(poId: string, actor: Operati
       sourcePoId: customerPo.id,
       sourcePoNo: customerPo.poNo,
       opportunityId: customerPo.opportunityId,
+      prospectId: customerPo.prospectId,
       currency: "USD",
       ...quotationParams,
       totalProfitUsd: calculation.totalProfitUsd,

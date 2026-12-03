@@ -4,7 +4,7 @@ import { normalizeTemporalFields } from "@/lib/display-format";
 import { DEFAULT_PAGE_SIZE, normalizePageSize } from "@/lib/pagination";
 
 const undertakingUnitNameExpression = `COALESCE(NULLIF(unit.shortName, ''), NULLIF(unit.entityName, ''), NULLIF(unit.name, ''), NULLIF(unit.undertakingUnitCode, ''), po.undertakingUnitId)`;
-const customerNameExpression = `COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), po.customerId)`;
+const customerNameExpression = `COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), NULLIF(prospect.shortName, ''), NULLIF(prospect.name, ''), po.customerId)`;
 
 const filterExpressions: Record<string, string> = {
   poNo: "po.poNo",
@@ -57,6 +57,11 @@ export async function GET(request: NextRequest) {
         WHERE (keywordCustomer.customerId = po.customerId OR keywordCustomer.customerCode = po.customerId)
           AND CONCAT_WS(' ', keywordCustomer.customerCode, keywordCustomer.shortName, keywordCustomer.nameCn, keywordCustomer.name, keywordCustomer.nameEn) LIKE :keyword
       )
+      OR EXISTS (
+        SELECT 1 FROM merge_common_prospects keywordProspect
+        WHERE keywordProspect.id = po.prospectId
+          AND CONCAT_WS(' ', keywordProspect.name, keywordProspect.shortName, keywordProspect.contactName) LIKE :keyword
+      )
     )`);
     queryParams.keyword = `%${keyword}%`;
   }
@@ -86,6 +91,8 @@ export async function GET(request: NextRequest) {
        LEFT JOIN merge_common_customers customer
          ON customer.customerId = po.customerId
          OR customer.customerCode = po.customerId
+       LEFT JOIN merge_common_prospects prospect
+         ON prospect.id = po.prospectId
       ${where}`,
     queryParams,
   );
@@ -102,6 +109,7 @@ export async function GET(request: NextRequest) {
     `SELECT po.*,
             ${undertakingUnitNameExpression} AS undertakingUnitName,
             ${customerNameExpression} AS customerName,
+            prospect.name AS prospectName,
             opportunity.name AS opportunityName
        FROM merge_po_customer_pos po
        LEFT JOIN merge_common_undertaking_units unit
@@ -111,6 +119,8 @@ export async function GET(request: NextRequest) {
        LEFT JOIN merge_common_customers customer
          ON customer.customerId = po.customerId
          OR customer.customerCode = po.customerId
+       LEFT JOIN merge_common_prospects prospect
+         ON prospect.id = po.prospectId
        LEFT JOIN merge_common_crm_opportunities opportunity
          ON opportunity.id = po.opportunityId
       ${where}

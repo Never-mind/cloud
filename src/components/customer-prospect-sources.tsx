@@ -16,22 +16,36 @@ export function CustomerProspectSources({ customerId }: { customerId: string }) 
   const [projects, setProjects] = useState<ProspectRow[]>([]);
   const [source, setSource] = useState<ProspectRow | null>(null);
   const [capabilities, setCapabilities] = useState<ProspectCapabilities | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [creatingStage, setCreatingStage] = useState<"lead" | "opportunity" | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
 
   const load = useCallback(async (signal?: AbortSignal) => {
-    const [opportunityResponse, sourceResponse, projectResponse] = await Promise.all([
-      fetch(`/api/prospects/opportunities?customerId=${encodeURIComponent(customerId)}&pageSize=100`, { cache: "no-store", signal }),
-      fetch(`/api/prospects?customerId=${encodeURIComponent(customerId)}&pageSize=1`, { cache: "no-store", signal }),
-      fetch(`/api/entities/customers/${encodeURIComponent(customerId)}/cooperation`, { cache: "no-store", signal }),
-    ]);
-    if (opportunityResponse.ok) setItems((await opportunityResponse.json()).items || []);
-    if (sourceResponse.ok) {
-      const data = await sourceResponse.json();
-      setSource(data.items?.[0] || null);
-      setCapabilities(data.capabilities || null);
+    setLoading(true);
+    setError("");
+    try {
+      const [opportunityResponse, sourceResponse, projectResponse] = await Promise.all([
+        fetch(`/api/prospects/opportunities?customerId=${encodeURIComponent(customerId)}&pageSize=100`, { cache: "no-store", signal }),
+        fetch(`/api/prospects?customerId=${encodeURIComponent(customerId)}&pageSize=1`, { cache: "no-store", signal }),
+        fetch(`/api/entities/customers/${encodeURIComponent(customerId)}/cooperation`, { cache: "no-store", signal }),
+      ]);
+      const opportunityData = await opportunityResponse.json().catch(() => ({}));
+      const sourceData = await sourceResponse.json().catch(() => ({}));
+      const projectData = await projectResponse.json().catch(() => ({}));
+      if (!opportunityResponse.ok) throw new Error(opportunityData.error || "销售机会加载失败");
+      if (!sourceResponse.ok) throw new Error(sourceData.error || "CRM来源档案加载失败");
+      setItems(opportunityData.items || []);
+      setSource(sourceData.items?.[0] || null);
+      setCapabilities(sourceData.capabilities || null);
+      // 合作历程异常不应阻断新增商机入口。
+      setProjects(projectResponse.ok ? projectData.items || [] : []);
+    } catch (reason) {
+      if (!signal?.aborted) setError(reason instanceof Error ? reason.message : "销售机会加载失败");
+    } finally {
+      if (!signal?.aborted) setLoading(false);
     }
-    if (projectResponse.ok) setProjects((await projectResponse.json()).items || []);
   }, [customerId]);
 
   useEffect(() => {
@@ -40,13 +54,35 @@ export function CustomerProspectSources({ customerId }: { customerId: string }) 
     return () => controller.abort();
   }, [load, revision]);
 
-  if (!source && !items.length && !projects.length) return null;
+  async function openNew(stage: "lead" | "opportunity") {
+    if (preparing) return;
+    setPreparing(true);
+    setError("");
+    try {
+      let currentSource = source;
+      if (!currentSource) {
+        const response = await fetch(`/api/prospects/customer-sources/${encodeURIComponent(customerId)}`, { method: "POST" });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "CRM来源档案建立失败");
+        currentSource = data.prospect || null;
+        setSource(currentSource);
+      }
+      if (!currentSource) throw new Error("CRM来源档案建立失败");
+      setCreatingStage(stage);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "CRM来源档案建立失败");
+    } finally {
+      setPreparing(false);
+    }
+  }
+
   const returnRoute = `/customers/${customerId}${params.get("embed") === "1" ? "?embed=1" : ""}`;
-  return <section className="border-t border-line-soft p-5">
+  return <section id="crm-opportunities" className="scroll-mt-20 border-t border-line-soft p-5">
     <div className="mb-3 flex flex-wrap items-center gap-3">
       <div><h2 className="font-medium">集采销售机会</h2><p className="mt-1 text-xs text-ink-3">同一正式客户可继续维护多条线索、商机和后续合作机会。</p></div>
-      {source && capabilities?.create ? <Button className="ml-auto" onClick={() => setCreating(true)}><Plus size={15}/>新增销售机会</Button> : null}
+      {capabilities?.create ? <div className="ml-auto flex gap-2"><Button disabled={preparing || loading} onClick={() => void openNew("lead")}><Plus size={15}/>新增线索</Button><Button disabled={preparing || loading} tone="primary" onClick={() => void openNew("opportunity")}><Plus size={15}/>新增商机</Button></div> : null}
     </div>
+    {error ? <p role="alert" className="mb-3 rounded border border-danger-border bg-danger-soft px-3 py-2 text-sm text-danger">{error}</p> : null}
     <div className="overflow-x-auto border border-line-soft"><table className="w-full text-left text-sm">
       <thead className="bg-surface-2 text-ink-2"><tr>{["销售机会", "阶段", "状态", "预计金额", "预计签约", "下次跟进"].map(label => <th className="whitespace-nowrap px-3 py-2 font-medium" key={label}>{label}</th>)}</tr></thead>
       <tbody>
@@ -61,7 +97,7 @@ export function CustomerProspectSources({ customerId }: { customerId: string }) 
           <td className="px-3 py-2">{String(row.expectedCloseDate || "—")}</td>
           <td className="px-3 py-2">{String(row.nextFollowUpDate || "—")}</td>
         </tr>)}
-        {!items.length ? <tr><td colSpan={6} className="p-6 text-center text-sm text-ink-3">暂无销售机会，可继续录入新的集采线索或商机。</td></tr> : null}
+        {!items.length ? <tr><td colSpan={6} className="p-6 text-center text-sm text-ink-3">{loading ? "正在加载销售机会…" : source ? "暂无销售机会，可继续录入新的集采线索或商机。" : "这是正式客户，还没有CRM关联档案；点击“新增线索”或“新增商机”时系统会自动建立关联。"}</td></tr> : null}
       </tbody>
     </table></div>
     <div className="mb-3 mt-5 flex items-center justify-between gap-2"><h3 className="font-medium">合作历程（{projects.length}）</h3><span className="text-xs text-ink-3">按项目结算形成合作记录</span></div>
@@ -81,12 +117,13 @@ export function CustomerProspectSources({ customerId }: { customerId: string }) 
         {!projects.length ? <tr><td colSpan={8} className="p-6 text-center text-sm text-ink-3">暂无已立项的合作项目。</td></tr> : null}
       </tbody>
     </table></div>
-    {creating && source ? <CrmOpportunityFormModal
+    {creatingStage && source ? <CrmOpportunityFormModal
       prospects={[{ id: String(source.id), name: String(source.name), ownerName: String(source.ownerName || "") }]}
       initialProspectId={String(source.id)}
       initialOwnerName={String(source.ownerName || "")}
-      onClose={() => setCreating(false)}
-      onSaved={() => { setCreating(false); setRevision(value => value + 1); }}
+      initialStage={creatingStage}
+      onClose={() => setCreatingStage(null)}
+      onSaved={() => { setCreatingStage(null); setRevision(value => value + 1); }}
     /> : null}
   </section>;
 }

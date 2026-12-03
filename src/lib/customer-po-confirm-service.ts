@@ -11,6 +11,7 @@ export async function confirmCustomerPo(poId: string, actor: OperationActor) {
     );
     if (!po) throw new Error("客户PO不存在");
     if (String(po.status ?? "") === "confirmed") throw new Error("客户PO已经确认");
+    if (!po.customerId) throw new Error("该客户PO属于潜在客户，请先在潜在客户详情执行“签约并转客户”，再确认客户PO");
 
     await executeInTransaction(
       connection,

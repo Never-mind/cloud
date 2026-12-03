@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildCrmPipelineSnapshot } from "./crm-pipeline";
 
-describe("集采 CRM 多机会转化沙漏", () => {
-  it("按销售机会去重计算累计转化，同一客户可以贡献多条线索和商机", () => {
+describe("集采 CRM 线索转化沙漏", () => {
+  it("同一批线索按销售机会去重，并按累计到达阶段逐层递减", () => {
     const result = buildCrmPipelineSnapshot({
       from: "2026-11-01",
       to: "2026-11-30",
@@ -25,17 +25,26 @@ describe("集采 CRM 多机会转化沙漏", () => {
         { opportunityId: "o3", toStage: "opportunity" },
         { opportunityId: "o3", toStage: "won" },
       ],
+      followups: [
+        { opportunityId: "o1" },
+        { opportunityId: "o2" },
+        { opportunityId: "o3" },
+      ],
+      quotes: [
+        { opportunityId: "o2" },
+        { opportunityId: "o3" },
+      ],
       projects: [
-        { id: "s2", customerId: "c2", receivedRevenueUsd: 80, createdAt: "2026-11-10T09:00:00" },
+        { id: "s2", customerId: "c2", opportunityId: "o3", receivedRevenueUsd: 80, createdAt: "2026-11-10T09:00:00" },
       ],
     });
 
-    expect(result.funnel).toEqual({ prospects: 3, leads: 2, opportunities: 2, contracts: 1, projects: 1 });
+    expect(result.funnel).toEqual({ leads: 3, followed: 3, opportunities: 2, quoted: 2, projects: 1 });
     expect(result.conversionRates).toMatchObject({
-      prospectToLead: 2 / 3,
-      leadToOpportunity: 1,
-      opportunityToContract: 0.5,
-      contractToProject: 1,
+      leadToFollowed: 1,
+      followedToOpportunity: 2 / 3,
+      opportunityToQuoted: 1,
+      quotedToProject: 0.5,
       overall: 1 / 3,
     });
     expect(result.current).toMatchObject({ named: 0, lead: 1, opportunity: 1, contract: 1, received: 1 });
@@ -43,7 +52,94 @@ describe("集采 CRM 多机会转化沙漏", () => {
   });
 
   it("空分母返回0，不产生NaN", () => {
-    const result = buildCrmPipelineSnapshot({ accounts: [], opportunities: [], events: [], projects: [] });
+    const result = buildCrmPipelineSnapshot({ accounts: [], opportunities: [], events: [], followups: [], quotes: [], projects: [] });
     expect(Object.values(result.conversionRates).every((value) => value === 0)).toBe(true);
+  });
+
+  it("数据库 UTC+8 当天创建的数据按北京时间日期统计", () => {
+    const result = buildCrmPipelineSnapshot({
+      from: "2026-12-02",
+      to: "2026-12-02",
+      accounts: [
+        { id: "a1", customerId: null, status: "new", createdAt: "2026-12-02T04:35:42.000Z" },
+      ],
+      opportunities: [
+        { id: "o1", prospectId: "a1", customerId: null, salesStage: "lead", status: "open", expectedAmount: 100, createdAt: "2026-12-02T04:37:12.000Z" },
+      ],
+      events: [{ opportunityId: "o1", toStage: "lead" }],
+      followups: [{ opportunityId: "o1" }],
+      quotes: [],
+      projects: [],
+    });
+
+    expect(result.funnel).toMatchObject({ leads: 1, followed: 1 });
+    expect(result.current.lead).toBe(1);
+  });
+
+  it("结束日期覆盖北京时间当天", () => {
+    const result = buildCrmPipelineSnapshot({
+      from: "2026-11-02",
+      to: "2026-12-02",
+      accounts: [
+        { id: "a1", customerId: null, status: "new", createdAt: "2026-12-02T15:59:59.000Z" },
+      ],
+      opportunities: [],
+      events: [],
+      followups: [],
+      quotes: [],
+      projects: [],
+    });
+
+    expect(result.funnel.leads).toBe(0);
+    expect(result.current.named).toBe(1);
+  });
+
+  it("正式客户来源早于统计期，本期新建的完整商机仍能进入线索和商机层", () => {
+    const result = buildCrmPipelineSnapshot({
+      from: "2026-12-01",
+      to: "2026-12-31",
+      accounts: [
+        { id: "p1", customerId: "c1", status: "converted", createdAt: "2026-01-01T09:00:00" },
+      ],
+      opportunities: [
+        {
+          id: "o1",
+          prospectId: "p1",
+          customerId: "c1",
+          salesStage: "opportunity",
+          status: "open",
+          expectedAmount: 100,
+          contactName: "客户联系人",
+          needSummary: "新增集采需求",
+          expectedCloseDate: "2026-12-30",
+          createdAt: "2026-12-02T09:00:00",
+        },
+      ],
+      events: [{ opportunityId: "o1", toStage: "lead" }],
+      followups: [],
+      quotes: [],
+      projects: [],
+    });
+
+    expect(result.funnel).toMatchObject({ leads: 1, followed: 1, opportunities: 1 });
+  });
+
+  it("未有效跟进、未到商机或未报价的机会不会越层进入后续阶段", () => {
+    const result = buildCrmPipelineSnapshot({
+      accounts: [{ id: "p1", customerId: "c1", status: "converted", createdAt: "2026-01-01T09:00:00" }],
+      opportunities: [
+        { id: "o1", prospectId: "p1", customerId: "c1", salesStage: "opportunity", status: "won", expectedAmount: 100, createdAt: "2026-12-02T09:00:00" },
+        { id: "o2", prospectId: "p1", customerId: "c1", salesStage: "lead", status: "open", expectedAmount: 100, createdAt: "2026-12-03T09:00:00" },
+      ],
+      events: [
+        { opportunityId: "o1", toStage: "opportunity" },
+        { opportunityId: "o1", toStage: "won" },
+      ],
+      followups: [{ opportunityId: "o2" }],
+      quotes: [{ opportunityId: "o1" }],
+      projects: [{ id: "s1", customerId: "c1", opportunityId: "o1", receivedRevenueUsd: 0, createdAt: "2026-12-04T09:00:00" }],
+    });
+
+    expect(result.funnel).toEqual({ leads: 2, followed: 1, opportunities: 0, quoted: 0, projects: 0 });
   });
 });

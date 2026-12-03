@@ -48,6 +48,17 @@ async function main() {
       const indexes = new Set((await queryRowsRaw<{ Key_name: string }>(`SHOW INDEX FROM ${table}`)).map((row) => String(row.Key_name)));
       if (!indexes.has("idx_opportunity")) statements.push(`ALTER TABLE ${table} ADD INDEX idx_opportunity (opportunityId)`);
     }
+    for (const table of ["merge_po_customer_pos", "merge_po_quotations"]) {
+      const exists = await queryRowsRaw("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:table", { table });
+      if (!exists.length) continue;
+      const columns = new Set((await queryRowsRaw<{ Field: string }>(`SHOW COLUMNS FROM ${table}`)).map((column) => String(column.Field)));
+      if (!columns.has("prospectId")) statements.push(`ALTER TABLE ${table} ADD COLUMN prospectId VARCHAR(64) NULL COMMENT '关联CRM潜在客户' AFTER opportunityId`);
+      const indexes = new Set((await queryRowsRaw<{ Key_name: string }>(`SHOW INDEX FROM ${table}`)).map((row) => String(row.Key_name)));
+      if (!indexes.has("idx_prospect")) statements.push(`ALTER TABLE ${table} ADD INDEX idx_prospect (prospectId)`);
+    }
+    if (await tableExists("merge_po_customer_pos")) {
+      statements.push("ALTER TABLE merge_po_customer_pos MODIFY COLUMN customerId VARCHAR(64) NULL COMMENT '正式客户ID；潜在客户阶段可为空'");
+    }
     const columns = await queryRowsRaw("SHOW COLUMNS FROM merge_common_customers LIKE 'paymentTermDays'");
     if (!columns.length) statements.push("ALTER TABLE merge_common_customers ADD COLUMN paymentTermDays INT NULL COMMENT '默认开票账期天数，空值按30天'");
     const indexes = new Set((await queryRowsRaw<{ Key_name: string }>("SHOW INDEX FROM merge_common_prospects")).map((row) => String(row.Key_name)));
@@ -87,7 +98,7 @@ async function main() {
     const [db] = await queryRowsRaw("SELECT DATABASE() AS databaseName");
     if (!process.argv.includes("--apply")) { console.log(JSON.stringify({ host: process.env.DB_HOST, ...db, statements }, null, 2)); return; }
     const before: Record<string, unknown> = {};
-    for (const table of ["merge_common_customers", "merge_common_prospects", "merge_common_prospect_followups", "merge_common_prospect_conversion_lock", "merge_common_crm_stage_events", "merge_common_crm_opportunities"]) {
+    for (const table of ["merge_common_customers", "merge_common_prospects", "merge_common_prospect_followups", "merge_common_prospect_conversion_lock", "merge_common_crm_stage_events", "merge_common_crm_opportunities", "merge_po_customer_pos", "merge_po_quotations"]) {
       const exists = await queryRowsRaw("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:table", { table });
       before[table] = exists.length ? await queryRowsRaw(`SHOW CREATE TABLE ${table}`) : null;
     }

@@ -7,6 +7,7 @@ import { broadcastMasterDataChanged } from "@/lib/workspace-events";
 import { Modal } from "./modal";
 import { Button, Input, Select, Textarea } from "./ui";
 import { prospectJson, prospectRequest, type ProspectRow } from "./prospect-forms";
+import { FormErrorNotice } from "./form-error-notice";
 
 type ProspectOption = {
   id: string;
@@ -86,7 +87,7 @@ export function CrmOpportunityFormModal({
       <Button tone="primary" type="submit" disabled={saving || !editable}><Save size={15}/>{saving ? "保存中…" : "保存销售机会"}</Button>
     </>}
   >
-    {error ? <p className="mb-3 rounded border border-danger-border bg-danger-soft p-3 text-sm text-danger" role="alert">{error}</p> : null}
+    <FormErrorNotice className="mb-3" message={error} />
     {!editable ? <p className="mb-3 rounded border border-warning-border bg-warning-soft p-3 text-sm text-warning-strong">已成交或已终止的销售机会仅供查看。</p> : null}
     <fieldset disabled={saving || !editable} className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
       {!opportunity ? <label className="block lg:col-span-2"><span className="mb-1.5 block text-xs text-ink-2">所属客户<span className="ml-1 text-danger">*</span></span>

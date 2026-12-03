@@ -41,4 +41,10 @@ describe("客户PO确认联动CRM", () => {
     });
     await expect(confirmCustomerPo("po1", { userId: "u1", displayName: "王超", email: "w@example.com" })).rejects.toThrow("不一致");
   });
+
+  it("潜在客户PO必须先转正式客户再确认", async () => {
+    mocks.query.mockResolvedValueOnce([{ id: "po1", poNo: "PO-001", status: "draft", customerId: null, prospectId: "p1", opportunityId: "o1" }]);
+    await expect(confirmCustomerPo("po1", { userId: "u1", displayName: "王超", email: "w@example.com" })).rejects.toThrow("签约并转客户");
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
 });

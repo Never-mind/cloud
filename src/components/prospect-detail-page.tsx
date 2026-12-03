@@ -13,6 +13,7 @@ import { confirmDialog, notify } from "./app-dialog";
 import { ProspectBaseFields, ProspectConversion, prospectJson, prospectLabel, prospectRequest, prospectStageLabel, type ProspectRow, type ProspectCapabilities } from "./prospect-forms";
 import { CrmOpportunityFormModal } from "./crm-opportunity-form";
 import { CrmOpportunityDetailModal, FollowupDueBadge } from "./crm-opportunity-detail";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Detail = { prospect: ProspectRow; opportunities: ProspectRow[]; followups: ProspectRow[]; capabilities: ProspectCapabilities };
 type Attachment = { attachmentId: string; fileName: string; fileSize: number; uploadedAt?: string | null };
@@ -143,7 +144,7 @@ function ProspectArchive({ id }: { id: string }) {
   const opportunityCount = data.opportunities.filter(item => item.salesStage === "opportunity").length;
   const locked = busy || loading || followup;
   const childLocked = locked || editing || isCreate;
-  return <Panel>
+  return <Panel className="min-h-full">
     <header className="flex flex-wrap items-center gap-3 border-b border-line-soft px-5 py-4">
       <Link className="inline-flex h-9 w-9 items-center justify-center rounded border border-line bg-white text-ink-2 hover:border-primary hover:text-primary" href={back} onClick={goBack} aria-label="返回潜在客户" title="返回潜在客户"><ArrowLeft size={17} /></Link>
       <div className="min-w-0"><div className="flex flex-wrap items-center gap-3"><h1 className="text-xl font-medium text-ink">{isCreate ? "新建潜在客户" : row.name}</h1>{!isCreate ? <span className="inline-flex rounded bg-info-soft px-2 py-1 text-xs text-primary">{leadCount} 条线索 · {opportunityCount} 个商机</span> : null}</div><p className="mt-1 text-xs text-ink-3">{isCreate ? "新建档案" : `客户主档 · 负责人：${row.ownerName || "—"}`}</p></div>
@@ -157,7 +158,7 @@ function ProspectArchive({ id }: { id: string }) {
         <IconButton size="default" label="刷新" disabled={locked || editing} icon={<RefreshCw size={15} />} onClick={() => void load()} />
       </div>
     </header>
-    {error ? <div role="alert" className="border-b border-danger-border bg-danger-soft px-5 py-3 text-sm text-danger">{error}</div> : null}
+    <FormErrorNotice className="rounded-none border-x-0 border-t-0 px-5 py-3" message={error} />
     {notice ? <div role="status" className="border-b border-success-border bg-success-soft px-5 py-3 text-sm text-success-strong">{notice}</div> : null}
     {converted ? <div className="flex flex-wrap items-center justify-between gap-3 border-b border-success-border bg-success-soft px-5 py-3 text-sm"><span>已于 {row.convertedAt} 转为客户：{row.customerName || row.customerCode}。客户主档已归档，未成交的销售机会仍可继续跟进。</span>{cap.viewCustomer ? <Link className="font-medium text-primary" href={buildDetailRoute(`/customers/${row.customerId}`, current)}>查看客户档案 →</Link> : null}</div> : null}
     <nav className="flex overflow-x-auto border-b border-line-soft bg-white px-5" aria-label="档案分区">
@@ -298,7 +299,7 @@ function FollowupForm({ row, opportunities, onClose, onSaved, onBusy }: { row: P
   }
   return <form className="mt-4 rounded border border-info-border bg-info-soft p-4" onSubmit={save} aria-label="新增跟进记录">
     <div className="mb-4 font-medium">新增跟进记录</div>
-    {error ? <p role="alert" className="mb-3 text-sm text-danger">{error}</p> : null}
+    <FormErrorNotice className="mb-3" message={error} />
     <fieldset disabled={saving} className="grid gap-4 md:grid-cols-3">
       <label className="text-sm md:col-span-3">所属销售机会<span className="ml-1 text-danger">*</span>
         <Select className="mt-1 w-full" required value={selectedOpportunityId} onChange={event=>{

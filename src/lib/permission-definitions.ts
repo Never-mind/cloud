@@ -474,6 +474,9 @@ export function getRoutePermission(pathname: string, method = "GET") {
   if (normalizedPath === "/api/prospects/opportunities" && method === "POST") {
     return { moduleKey: "prospects", action: "create" as PermissionAction };
   }
+  if (/^\/api\/prospects\/customer-sources\/[^/]+$/.test(normalizedPath) && method === "POST") {
+    return { moduleKey: "prospects", action: "create" as PermissionAction };
+  }
   if (normalizedPath.startsWith("/api/prospects/") && method === "POST") {
     return { moduleKey: "prospects", action: (normalizedPath.endsWith("/convert") ? "confirm" : "update") as PermissionAction };
   }

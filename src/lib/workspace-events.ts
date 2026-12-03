@@ -23,6 +23,18 @@ export type WorkspaceRefreshMessage = {
   entity?: string;
 };
 
+const CRM_PIPELINE_REFRESH_ENTITIES = new Set([
+  "prospects",
+  "crm-opportunities",
+  "customers",
+  "settlement-projects",
+]);
+
+export function shouldRefreshCrmPipeline(message: WorkspaceRefreshMessage) {
+  return message.type === WORKSPACE_TAB_ACTIVATED
+    || CRM_PIPELINE_REFRESH_ENTITIES.has(String(message.entity ?? ""));
+}
+
 function isWorkspaceRefreshMessage(value: unknown): value is WorkspaceRefreshMessage {
   const type = (value as { type?: unknown } | null)?.type;
   return type === WORKSPACE_MASTER_DATA_CHANGED || type === WORKSPACE_TAB_ACTIVATED;

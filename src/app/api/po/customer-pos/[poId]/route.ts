@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { queryRows, type Row } from "@/lib/db";
 
 const undertakingUnitNameExpression = `COALESCE(NULLIF(unit.shortName, ''), NULLIF(unit.entityName, ''), NULLIF(unit.name, ''), NULLIF(unit.undertakingUnitCode, ''), po.undertakingUnitId)`;
-const customerNameExpression = `COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), po.customerId)`;
+const customerNameExpression = `COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), NULLIF(prospect.shortName, ''), NULLIF(prospect.name, ''), po.customerId)`;
 
 export async function GET(_request: NextRequest, context: { params: Promise<{ poId: string }> }) {
   const { poId } = await context.params;
@@ -13,6 +13,7 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ po
     `SELECT po.*,
             ${undertakingUnitNameExpression} AS undertakingUnitName,
             ${customerNameExpression} AS customerName,
+            prospect.name AS prospectName,
             opportunity.name AS opportunityName
        FROM merge_po_customer_pos po
        LEFT JOIN merge_common_undertaking_units unit
@@ -22,6 +23,8 @@ export async function GET(_request: NextRequest, context: { params: Promise<{ po
        LEFT JOIN merge_common_customers customer
          ON customer.customerId = po.customerId
          OR customer.customerCode = po.customerId
+       LEFT JOIN merge_common_prospects prospect
+         ON prospect.id = po.prospectId
        LEFT JOIN merge_common_crm_opportunities opportunity
          ON opportunity.id = po.opportunityId
       WHERE po.id = :id

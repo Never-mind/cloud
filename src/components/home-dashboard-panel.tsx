@@ -173,8 +173,8 @@ export function HomeDashboardPanel() {
     <Panel className="mb-5 flex flex-col gap-4">
       <div className="order-1 flex flex-wrap items-center gap-3 border-b border-line-soft px-4 py-3">
         <div>
-          <h2 className="text-base font-medium text-ink">经营汇总面板</h2>
-          <p className="mt-1 text-xs text-ink-3">查看算力服务费、集采项目及华为云客户营收和毛利。</p>
+          <h2 className="text-base font-medium text-ink">经营执行汇总</h2>
+          <p className="mt-1 text-xs text-ink-3">查看集采项目履约、算力服务费及华为云客户营收和毛利。</p>
         </div>
         <div className="ml-auto flex items-center gap-2">
           <Select
@@ -230,14 +230,14 @@ export function HomeDashboardPanel() {
         <DomainCard
           accent="#67c23a"
           className="lg:col-span-2"
-          title="集采系统"
+          title="集采履约与经营"
           hint={data.portfolio ? `客户PO ${data.portfolio.po.customerPoCount} · 报价单 ${data.portfolio.po.quotationCount} · 项目结算 ${data.portfolio.po.settlementProjectCount}` : "加载中…"}
         >
           <div className="p-4">
             <div className="mb-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-ink-3">
-              <span>项目数 <b className="text-ink">{data.portfolio?.po.settlementProjectCount ?? 0}</b></span>
+              <span>已立项项目 <b className="text-ink">{data.portfolio?.po.settlementProjectCount ?? 0}</b></span>
               <span>报价收入（USD） <b className="text-ink">{formatMoneyValue(data.portfolio?.po.quotedUsdTotal ?? 0)}</b></span>
-              <span>已确认收入（USD） <b className="text-ink">{formatMoneyValue(data.portfolio?.po.receivedUsdTotal ?? 0)}</b></span>
+              <span>累计已回款金额（USD） <b className="text-ink">{formatMoneyValue(data.portfolio?.po.receivedUsdTotal ?? 0)}</b></span>
             </div>
             {/*
               集采流水线：8 个环节排成一排（存量口径 —— 每格是「当前停在这个状态的数量」，互不重叠）。

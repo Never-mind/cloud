@@ -30,6 +30,7 @@ import { AuditInfoBar, Button, Input, Panel, Select, Textarea } from "./ui";
 import { SearchSelect } from "./search-select";
 import { confirmDialog } from "./app-dialog";
 import { LoadingBlock, TableSkeleton } from "./table-state";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Value = string | number | boolean | null | undefined;
 type Row = Record<string, Value>;
@@ -113,6 +114,8 @@ const emptyMaster = (overrides: Row = {}): Row => ({
   remark: "",
   opportunityId: "",
   opportunityName: "",
+  prospectId: "",
+  prospectName: "",
   ...overrides,
 });
 
@@ -308,6 +311,8 @@ export function CustomerPoDetailPage({ config, id }: { config: EntityConfig; id:
         projectName: searchParams.get("projectName") ?? "",
         customerId: searchParams.get("customerId") ?? "",
         customerName: searchParams.get("customerName") ?? "",
+        prospectId: searchParams.get("prospectId") ?? "",
+        prospectName: searchParams.get("prospectName") ?? searchParams.get("customerName") ?? "",
         opportunityId: searchParams.get("opportunityId") ?? "",
         opportunityName: searchParams.get("opportunityName") ?? "",
       });
@@ -426,11 +431,14 @@ export function CustomerPoDetailPage({ config, id }: { config: EntityConfig; id:
     const missingMaster = [
       ["poNo", "客户PO号"],
       ["undertakingUnitId", "承接单位"],
-      ["customerId", "客户"],
       ["poDate", "PO日期"],
     ].find(([key]) => !String(masterDraft[key] ?? "").trim());
     if (missingMaster) {
       setError(`请先填写客户PO基础信息：${missingMaster[1]}`);
+      return;
+    }
+    if (!String(masterDraft.customerId ?? "").trim() && !String(masterDraft.prospectId ?? "").trim()) {
+      setError("请选择正式客户，或从潜在客户商机进入创建客户PO");
       return;
     }
     const invalidItem = items.find((row) => {
@@ -577,7 +585,7 @@ export function CustomerPoDetailPage({ config, id }: { config: EntityConfig; id:
           <Button onClick={() => void load()} aria-label="刷新" title="刷新"><RefreshCw size={15} /></Button>
         </div>
       </div>
-      {error ? <div className="border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger">{error}</div> : null}
+      <FormErrorNotice message={error} />
       {notice ? <div className="border border-success-border bg-success-soft px-4 py-3 text-sm text-success-strong">{notice}</div> : null}
 
       <Panel>
@@ -586,12 +594,23 @@ export function CustomerPoDetailPage({ config, id }: { config: EntityConfig; id:
           <label><span className="mb-1 block text-xs text-ink-2">客户PO号 <b className="text-danger">*</b></span><Input className="w-full" disabled={!editing} value={String(masterDraft.poNo ?? "")} onChange={(event) => updateMaster("poNo", event.target.value)} /></label>
           <label><span className="mb-1 block text-xs text-ink-2">项目名称</span><Input className="w-full" disabled={!editing} value={String(masterDraft.projectName ?? "")} onChange={(event) => updateMaster("projectName", event.target.value)} /></label>
           <PartySearchSelect kind="undertaking-units" label="承接单位" required value={String(masterDraft.undertakingUnitId ?? "")} selectedLabel={String(masterDraft.undertakingUnitName ?? "")} disabled={!editing} onChange={(option) => updateMaster("undertakingUnitId", option.value, "undertakingUnitName", option.shortName)} />
-          <PartySearchSelect kind="customers" label="客户" required value={String(masterDraft.customerId ?? "")} selectedLabel={String(masterDraft.customerName ?? "")} disabled={!editing} onChange={(option) => updateMaster("customerId", option.value, "customerName", option.shortName)} />
+          {String(masterDraft.customerId ?? "") || !String(masterDraft.prospectId ?? "") ? <PartySearchSelect kind="customers" label="正式客户" required={!String(masterDraft.prospectId ?? "")} value={String(masterDraft.customerId ?? "")} selectedLabel={String(masterDraft.customerName ?? "")} disabled={!editing} onChange={(option) => updateMaster("customerId", option.value, "customerName", option.shortName)} /> : <label><span className="mb-1 block text-xs text-ink-2">潜在客户</span><div className="flex h-9 items-center rounded border border-info-border bg-info-soft px-3 text-sm text-primary">{String(masterDraft.prospectName ?? masterDraft.customerName ?? masterDraft.prospectId)}</div></label>}
           <label><span className="mb-1 block text-xs text-ink-2">PO日期 <b className="text-danger">*</b></span><Input className="w-full" disabled={!editing} type="date" value={formatDateInputValue(masterDraft.poDate)} onChange={(event) => updateMaster("poDate", event.target.value)} /></label>
           <label><span className="mb-1 block text-xs text-ink-2">交付日期</span><Input className="w-full" disabled={!editing} type="date" value={formatDateInputValue(masterDraft.deliveryDate)} onChange={(event) => updateMaster("deliveryDate", event.target.value)} /></label>
           <label><span className="mb-1 block text-xs text-ink-2">币种</span><Input className="w-full" disabled={!editing} value={String(masterDraft.currency ?? "USD")} onChange={(event) => updateMaster("currency", event.target.value)} /></label>
           <label><span className="mb-1 block text-xs text-ink-2">状态</span><div className="flex h-9 items-center text-sm text-ink-2">{formatPoStatus(masterDraft.status)}</div></label>
-          {String(masterDraft.opportunityId ?? "") ? <label className="md:col-span-2"><span className="mb-1 block text-xs text-ink-2">关联CRM商机</span><div className="flex h-9 items-center rounded border border-line-soft bg-surface-2 px-3 text-sm text-ink-2">{String(masterDraft.opportunityName ?? masterDraft.opportunityId)}</div></label> : null}
+          <div className="md:col-span-2"><span className="mb-1 block text-xs text-ink-2">关联CRM商机</span><OpportunitySearchSelect disabled={!editing} selectedLabel={String(masterDraft.opportunityName ?? "")} value={String(masterDraft.opportunityId ?? "")} onChange={(row) => {
+            if (!row) {
+              updateMaster("opportunityId", "", "opportunityName", "");
+              return;
+            }
+            updateMaster("opportunityId", String(row.id ?? ""), "opportunityName", String(row.name ?? ""));
+            if (row.customerId && !String(masterDraft.customerId ?? "")) updateMaster("customerId", String(row.customerId), "customerName", String(row.customerName ?? ""));
+            if (!row.customerId && !String(masterDraft.prospectId ?? "")) {
+              updateMaster("prospectId", String(row.prospectId ?? ""));
+              updateMaster("prospectName", String(row.prospectName ?? row.customerName ?? ""));
+            }
+          }} /></div>
           <label className="md:col-span-2 lg:col-span-4"><span className="mb-1 block text-xs text-ink-2">备注</span><Textarea className="w-full" disabled={!editing} value={String(masterDraft.remark ?? "")} onChange={(event) => updateMaster("remark", event.target.value)} /></label>
         </div>
       </Panel>
@@ -684,6 +703,61 @@ function PartySearchSelect({ kind, label, required, value, selectedLabel, disabl
     </div>
   );
 }
+
+function OpportunitySearchSelect({
+  value,
+  selectedLabel,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  selectedLabel: string;
+  disabled: boolean;
+  onChange: (row: Row | null) => void;
+}) {
+  const [options, setOptions] = useState<Row[]>([]);
+  const [loading, setLoading] = useState(false);
+  const searchTimer = useRef<number | null>(null);
+
+  function handleSearch(keyword: string) {
+    if (searchTimer.current) window.clearTimeout(searchTimer.current);
+    searchTimer.current = window.setTimeout(() => {
+      setLoading(true);
+      void fetch(`/api/prospects/opportunities?pageSize=100&keyword=${encodeURIComponent(keyword.trim())}`, { cache: "no-store" })
+        .then(response => response.json().catch(() => ({})))
+        .then(data => setOptions((data.items ?? []) as Row[]))
+        .catch(() => setOptions([]))
+        .finally(() => setLoading(false));
+    }, 180);
+  }
+
+  useEffect(() => {
+    if (!disabled) handleSearch("");
+    return () => { if (searchTimer.current) window.clearTimeout(searchTimer.current); };
+  }, [disabled]);
+
+  const selected: Row | null = value && !options.some(option => String(option.id ?? "") === value)
+    ? { id: value, name: selectedLabel }
+    : null;
+  const visible = selected ? [selected, ...options] : options;
+  return <SearchSelect
+    appearance="partner"
+    disabled={disabled}
+    emptyText="暂无匹配商机"
+    loading={loading}
+    options={visible.map(option => ({
+      value: String(option.id ?? ""),
+      code: String(option.opportunityNo ?? ""),
+      label: String(option.name ?? "未命名商机"),
+      hint: [option.customerName || option.prospectName, option.salesStage, option.status].filter(Boolean).join(" · "),
+    }))}
+    placeholder="搜索商机名称、编号或客户"
+    value={value}
+    onChange={next => onChange(visible.find(option => String(option.id ?? "") === next) ?? null)}
+    onSearch={handleSearch}
+  />;
+}
+
 export function ProductMasterPicker({ disabled, value, label, onChange }: { disabled: boolean; value: string; label: string; onChange: (product: ProductOption | null) => void }) {
   const [options, setOptions] = useState<ProductOption[]>([]);
   const [loading, setLoading] = useState(false);

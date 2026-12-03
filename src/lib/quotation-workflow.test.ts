@@ -30,7 +30,7 @@ describe("报价工作流", () => {
   it("已有报价单时直接复用，不重复生成", async () => {
     queryRows
       .mockResolvedValueOnce([
-        { id: "po-1", poNo: "PO-1", customerId: "cust-1", currency: "USD", opportunityId: "opp-1" },
+        { id: "po-1", poNo: "PO-1", customerId: "cust-1", currency: "USD", opportunityId: "opp-1", prospectId: "p-1" },
       ])
       .mockResolvedValueOnce([
       {
@@ -41,6 +41,7 @@ describe("报价工作流", () => {
         sourcePoId: "po-1",
         sourcePoNo: "PO-1",
         opportunityId: "opp-1",
+        prospectId: "p-1",
         currency: "USD",
         totalAmount: 10,
         totalProfit: 0,
@@ -62,7 +63,7 @@ describe("报价工作流", () => {
   it("生成报价单时使用产品主档并仅保存历史参考价", async () => {
     queryRows
       .mockResolvedValueOnce([
-        { id: "po-1", poNo: "PO-1", customerId: "cust-1", currency: "USD", opportunityId: "opp-1" },
+        { id: "po-1", poNo: "PO-1", customerId: "cust-1", currency: "USD", opportunityId: "opp-1", prospectId: "p-1" },
       ])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
@@ -130,6 +131,7 @@ describe("报价工作流", () => {
         totalProfit: 0.6909,
         grossMarginRate: 0.1667,
         opportunityId: "opp-1",
+        prospectId: "p-1",
       }),
     );
   });

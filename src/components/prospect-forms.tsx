@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { PROSPECT_CURRENCIES, PROSPECT_STAGES, PROSPECT_STATUSES } from "@/lib/prospect";
 import { Modal } from "./modal";
 import { Button, Input, Select, Textarea } from "./ui";
+import { FormErrorNotice } from "./form-error-notice";
 import { SearchSelect } from "./search-select";
 import { broadcastMasterDataChanged } from "@/lib/workspace-events";
 
@@ -97,7 +98,7 @@ export function ProspectConversion({prospect,capabilities,opportunities=[],onClo
       {!convertible.length?<span className="mt-1 block text-xs text-danger">当前客户没有可成交的商机，请先新增或推进销售机会。</span>:null}
     </label>
     <div className="mb-4 flex gap-2">{capabilities.createCustomer?<Button tone={mode==='create'?'primary':'default'} type="button" onClick={()=>setMode('create')}>新建客户</Button>:null}{capabilities.viewCustomer?<Button tone={mode==='link'?'primary':'default'} type="button" onClick={()=>setMode('link')}>关联已有客户</Button>:null}</div>
-    {error?<p className="mb-3 text-sm text-danger" role="alert">{error}</p>:null}
+    <FormErrorNotice className="mb-3" message={error} />
     {duplicates.length?<div className="mb-4 rounded border border-warning-border bg-warning-soft p-3 text-sm"><p className="mb-2 font-medium">发现可能重复的客户，请核对：</p>{duplicates.map(c=><div className="flex items-center justify-between gap-3 py-1" key={String(c.customerId)}><span>{c.name} · {c.customerCode}（{c.matchReasons?.join('、')}）{c.status!=='active'?' · 已停用':''}</span>{capabilities.viewCustomer?<Button type="button" size="sm" disabled={c.status!=='active'} onClick={()=>{setMode('link');setSelectedCustomer(c);}}>选择关联</Button>:null}</div>)}</div>:null}
     {mode==='create'?<><p className="mb-4 text-xs text-ink-3">客户编码由系统生成，档案默认启用。开票资料可按实际业务补充，默认账期30天。</p><div className="grid gap-4 sm:grid-cols-2"><Fields fields={customerFields} draft={draft} onChange={(key,value)=>setDraft(d=>({...d,[key]:value}))}/></div></>:<div className="space-y-3"><label className="block text-sm">选择正式客户</label><SearchSelect inputId="prospect-customer" appearance="partner" value={customerId} onChange={value=>setSelectedCustomer(customerOptions.find(c=>String(c.customerId)===value)||null)} onSearch={setSearch} loading={checking} options={customerOptions.filter(c=>c.status==='active').map(c=>({value:String(c.customerId),label:String(c.name||c.shortName),code:String(c.customerCode),hint:[c.country,c.taxNumber].filter(Boolean).join(' · ')}))} placeholder="输入公司名称、客户编码或税号搜索"/><p className="text-xs text-ink-3">关联后沿用该客户的现有资料。</p></div>}
   </Modal>;

@@ -84,6 +84,34 @@ describe("tab workspace state", () => {
     expect(next.activeRoute).toBe("/finance/prepayment-contracts/FPA-001");
   });
 
+  it("returning from a detail to the module restores the same tab instead of leaving the detail active", () => {
+    const opened = openWorkspaceTab(createInitialWorkspace(), {
+      route: "/customers",
+      title: "客户管理",
+      closable: true,
+    });
+    const detail = updateWorkspaceTabRoute(
+      opened,
+      "workspace-route:/customers",
+      "/customers/customer-001",
+      "客户详情",
+    );
+    const backToList = openWorkspaceTab(detail, {
+      route: "/customers",
+      title: "客户管理",
+      closable: true,
+    });
+
+    expect(backToList.tabs.map((tab) => tab.route)).toEqual(["/", "/customers"]);
+    expect(new Set(backToList.tabs.map((tab) => tab.id)).size).toBe(2);
+    expect(backToList.tabs[1]).toMatchObject({
+      id: "workspace-route:/customers",
+      route: "/customers",
+      title: "客户管理",
+    });
+    expect(backToList.activeRoute).toBe("/customers");
+  });
+
   it("keeps the loaded source tab when a restored duplicate route exists", () => {
     const opened = openWorkspaceTab(
       openWorkspaceTab(createInitialWorkspace(), {
@@ -157,7 +185,8 @@ describe("tab workspace state", () => {
     expect(getWorkspaceTabTitle("/finance/monthly-billing-writeoffs")).toBe("月账单每月明细");
     expect(getWorkspaceTabTitle("/product-catalog/2425373d-9180-470d-8054-e1415ff1bd1b")).toBe("产品主档详情");
     expect(getWorkspaceTabTitle("/suppliers/84699818-259e-4966-9f50-78c0a3a8c475")).toBe("供应商详情");
-    expect(getWorkspaceTabTitle("/customers/customer-001")).toBe("客户详情");
+    expect(getWorkspaceTabTitle("/customers/customer-001")).toBe("正式客户详情");
+    expect(getWorkspaceTabTitle("/prospects/prospect-001")).toBe("潜在客户详情");
     expect(getWorkspaceTabTitle("/undertaking-units/unit-001")).toBe("承接单位详情");
   });
 
@@ -174,6 +203,24 @@ describe("tab workspace state", () => {
     expect(normalized.tabs.map((tab) => tab.route)).toEqual(["/", "/customers"]);
     expect(normalized.tabs.map((tab) => tab.id)).toEqual(["workspace-home", "old-a"]);
     expect(normalized.activeRoute).toBe("/customers");
+  });
+
+  it("repairs duplicate IDs left by an older list-to-detail session", () => {
+    const normalized = normalizeWorkspaceState({
+      tabs: [
+        HOME_TAB,
+        { id: "workspace-route:/customers", route: "/customers", title: "客户管理", closable: true },
+        { id: "workspace-route:/customers", route: "/customers/customer-001", title: "正式客户详情", closable: true },
+      ],
+      activeRoute: "/customers/customer-001",
+    });
+
+    expect(normalized.tabs).toHaveLength(3);
+    expect(new Set(normalized.tabs.map((tab) => tab.id)).size).toBe(3);
+    expect(normalized.tabs[2]).toMatchObject({
+      id: "workspace-route:/customers/customer-001",
+      route: "/customers/customer-001",
+    });
   });
 
   it("removes stale iframe markers from restored workspace routes", () => {
@@ -201,7 +248,7 @@ describe("tab workspace state", () => {
     });
 
     expect(normalized.tabs.map(tab => tab.route)).toEqual(["/", "/prospects/prospect-001"]);
-    expect(normalized.tabs[1].title).toBe("业务明细");
+    expect(normalized.tabs[1].title).toBe("潜在客户详情");
     expect(normalized.activeRoute).toBe("/");
   });
 });

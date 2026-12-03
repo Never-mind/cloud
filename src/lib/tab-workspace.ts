@@ -52,8 +52,32 @@ export function getWorkspaceTabId(tab: WorkspaceTab) {
   return tab.id ?? `workspace-route:${tab.route}`;
 }
 
+function ensureUniqueTabIds(tabs: WorkspaceTab[]) {
+  const used = new Set<string>();
+  let changed = false;
+  const next = tabs.map(tab => {
+    let id = getWorkspaceTabId(tab);
+    if (used.has(id)) {
+      const base = `workspace-route:${tab.route}`;
+      id = base;
+      let suffix = 2;
+      while (used.has(id)) {
+        id = `${base}:${suffix}`;
+        suffix += 1;
+      }
+      changed = true;
+      used.add(id);
+      return { ...tab, id };
+    }
+    used.add(id);
+    return tab;
+  });
+  return changed ? next : tabs;
+}
+
 export function normalizeWorkspaceState(state: WorkspaceState): WorkspaceState {
   const tabsByRoute = new Map<string, WorkspaceTab>();
+  const usedIds = new Set<string>();
   for (const tab of state.tabs) {
     if (!tab || !tab.route || tabsByRoute.has(tab.route)) continue;
     const route = getWorkspaceRouteFromLocation(
@@ -64,7 +88,18 @@ export function normalizeWorkspaceState(state: WorkspaceState): WorkspaceState {
     // iframe after upgrading. Sales opportunities now live inside prospect detail.
     if (new URL(route, "http://local").pathname === "/prospects/opportunities") continue;
     if (tabsByRoute.has(route)) continue;
-    const normalizedTab = { ...tab, route, title: getWorkspaceTabTitle(route), id: getWorkspaceTabId({ ...tab, route }) };
+    let id = getWorkspaceTabId({ ...tab, route });
+    if (usedIds.has(id)) {
+      const base = `workspace-route:${route}`;
+      id = base;
+      let suffix = 2;
+      while (usedIds.has(id)) {
+        id = `${base}:${suffix}`;
+        suffix += 1;
+      }
+    }
+    usedIds.add(id);
+    const normalizedTab = { ...tab, route, title: getWorkspaceTabTitle(route), id };
     tabsByRoute.set(route, normalizedTab);
   }
   if (!tabsByRoute.has("/")) tabsByRoute.set("/", HOME_TAB);
@@ -87,13 +122,31 @@ export function createInitialWorkspace(route = "/", title = "首页"): Workspace
 }
 
 export function openWorkspaceTab(state: WorkspaceState, tab: WorkspaceTab): WorkspaceState {
-  const existing = state.tabs.find((item) => item.route === tab.route);
+  const tabs = ensureUniqueTabIds(state.tabs);
+  const normalizedState = tabs === state.tabs ? state : { ...state, tabs };
+  const existing = tabs.find((item) => item.route === tab.route);
   if (existing) {
-    return state.activeRoute === existing.route ? state : { ...state, activeRoute: existing.route };
+    return normalizedState.activeRoute === existing.route ? normalizedState : { ...normalizedState, activeRoute: existing.route };
+  }
+  /**
+   * 列表页进入详情时标签会保留列表页的 ID、只更新 route。
+   * 此时再从侧栏打开模块列表，不能复用同一个 ID 新增第二个标签，
+   * 否则两个 iframe 的 ID/React key 冲突，界面会继续停留在旧详情页。
+   * 直接把这个模块标签恢复为列表页。
+   */
+  const tabId = getWorkspaceTabId(tab);
+  const sameIdTab = tabs.find((item) => getWorkspaceTabId(item) === tabId);
+  if (sameIdTab) {
+    const nextTabs = tabs.map((item) =>
+      getWorkspaceTabId(item) === tabId
+        ? { ...item, route: tab.route, title: tab.title }
+        : item,
+    );
+    return { tabs: nextTabs, activeRoute: tab.route };
   }
   const nextTab = { ...tab, id: tab.id ?? `workspace-route:${tab.route}` };
   return {
-    tabs: [...state.tabs, nextTab],
+    tabs: [...tabs, nextTab],
     activeRoute: nextTab.route,
   };
 }
@@ -180,7 +233,8 @@ export function getWorkspaceTabTitle(route: string) {
   if (/^\/finance\/billing-statements\/[^/]+$/.test(pathname)) return "月账单对账单明细";
   if (/^\/product-catalog\/[^/]+$/.test(pathname)) return "产品主档详情";
   if (/^\/suppliers\/[^/]+$/.test(pathname)) return "供应商详情";
-  if (/^\/customers\/[^/]+$/.test(pathname)) return "客户详情";
+  if (/^\/prospects\/[^/]+$/.test(pathname)) return "潜在客户详情";
+  if (/^\/customers\/[^/]+$/.test(pathname)) return "正式客户详情";
   if (/^\/undertaking-units\/[^/]+$/.test(pathname)) return "承接单位详情";
   if (/^\/requests\/orders\/[^/]+$/.test(pathname)) return "需求单明细";
   if (/^\/purchase\/orders\/[^/]+$/.test(pathname)) return "采购订单明细";

@@ -8,6 +8,7 @@ import { postWorkspaceMessage } from "@/lib/tab-workspace";
 import { Modal } from "./modal";
 import { Button, Input, Textarea } from "./ui";
 import { prospectJson, prospectRequest, type ProspectRow } from "./prospect-forms";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Detail = { opportunity: ProspectRow; followups: ProspectRow[]; stageEvents: ProspectRow[] };
 
@@ -96,14 +97,18 @@ export function CrmOpportunityDetailModal({
 
   const opportunity = detail?.opportunity;
   function createCustomerPo() {
-    if (!opportunity?.customerId) return;
+    if (!opportunity) return;
     const params = new URLSearchParams({
-      customerId: String(opportunity.customerId),
       customerName: String(opportunity.customerName || opportunity.prospectName || ""),
       opportunityId: String(opportunity.id),
       opportunityName: String(opportunity.name || ""),
       projectName: String(opportunity.name || ""),
     });
+    if (opportunity.customerId) params.set("customerId", String(opportunity.customerId));
+    else {
+      params.set("prospectId", String(opportunity.prospectId));
+      params.set("prospectName", String(opportunity.prospectName || opportunity.customerName || ""));
+    }
     postWorkspaceMessage({ type: "cloud-power:open-tab", route: `/customer-pos/new?${params}`, title: "新建客户PO" });
     onClose();
   }
@@ -114,11 +119,11 @@ export function CrmOpportunityDetailModal({
     onClose={() => { if (!saving) onClose(); }}
     footer={<>
       <Button disabled={saving} onClick={onClose}>关闭</Button>
-      {opportunity?.customerId ? <Button disabled={saving} onClick={createCustomerPo}><ShoppingCart size={15}/>创建客户PO</Button> : null}
+      {opportunity ? <Button disabled={saving || opportunity.status === "lost"} onClick={createCustomerPo}><ShoppingCart size={15}/>创建客户PO</Button> : null}
       {opportunity?.status === "open" ? <Button tone="primary" onClick={() => onEdit(opportunity)}>编辑 / 推进机会</Button> : null}
     </>}
   >
-    {error ? <p className="mb-3 rounded border border-danger-border bg-danger-soft p-3 text-sm text-danger" role="alert">{error}</p> : null}
+    <FormErrorNotice className="mb-3" message={error} />
     {loading || !opportunity ? <p className="p-8 text-center text-sm text-ink-3">{loading ? "加载中…" : "暂无数据"}</p> : <>
       <div className="grid gap-3 rounded border border-line-soft bg-surface-2 p-4 sm:grid-cols-2 lg:grid-cols-4">
         <Info label="当前阶段" value={stageLabel(opportunity.salesStage)} />
