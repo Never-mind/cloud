@@ -81,6 +81,26 @@ export type CrmFunnelEvaluation = {
   wonIds: Set<string>;
 };
 
+/**
+ * 首页“销售管道 · 当前机会”按最靠后的当前阶段展示。
+ * 累计漏斗仍使用各自的累计集合；本函数只计算当前阶段清单，
+ * 避免同一销售机会同时出现在商机、报价和正式立项等多个卡片中。
+ */
+export function exclusiveCrmStageScope(input: {
+  leads: Iterable<string>;
+  followed: Iterable<string>;
+  opportunities: Iterable<string>;
+  quoted: Iterable<string>;
+  projects: Iterable<string>;
+}) {
+  const projectIds = new Set(input.projects);
+  const quotedIds = new Set([...input.quoted].filter(id => !projectIds.has(id)));
+  const opportunityIds = new Set([...input.opportunities].filter(id => !projectIds.has(id) && !quotedIds.has(id)));
+  const followedIds = new Set([...input.followed].filter(id => !projectIds.has(id) && !quotedIds.has(id) && !opportunityIds.has(id)));
+  const leadIds = new Set([...input.leads].filter(id => !projectIds.has(id) && !quotedIds.has(id) && !opportunityIds.has(id) && !followedIds.has(id)));
+  return { leadIds, followedIds, opportunityIds, quotedIds };
+}
+
 function ratio(numerator: number, denominator: number) {
   return denominator > 0 ? numerator / denominator : 0;
 }

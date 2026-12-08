@@ -7,6 +7,7 @@ import { NumberInput } from "./number-input";
 import { Modal } from "./modal";
 import { formatMoneyValue } from "@/lib/display-format";
 import { notify } from "./app-dialog";
+import { FormErrorNotice } from "./form-error-notice";
 
 /**
  * 客户变更登记弹层。
@@ -136,7 +137,7 @@ export function SettlementChangeModal({ open, projectId, items, summary, readOnl
           <div className="border border-line-soft bg-surface-2 p-3"><span className="block text-xs text-ink-3">变更明细</span><strong className="mt-1 block text-sm">追加 {summary.changeItemCount} 行 ／ 取消 {summary.cancelledItemCount} 行</strong></div>
         </div>
 
-        {error ? <div className="border border-tag-red-border bg-tag-red px-3 py-2 text-sm text-tag-red-fg">{error}</div> : null}
+        <FormErrorNotice message={error} />
 
         {!readOnly ? (adding ? (
           <div className="rounded border border-primary/40 bg-surface-2 p-3">

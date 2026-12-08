@@ -1,7 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { buildCrmPipelineSnapshot } from "./crm-pipeline";
+import { buildCrmPipelineSnapshot, exclusiveCrmStageScope } from "./crm-pipeline";
 
 describe("集采 CRM 线索转化沙漏", () => {
+  it("当前阶段清单只保留最靠后的阶段，报价后不再停留在商机", () => {
+    const active = exclusiveCrmStageScope({
+      leads: ["lead-only", "followed", "opportunity", "quoted", "project"],
+      followed: ["followed", "opportunity", "quoted", "project"],
+      opportunities: ["opportunity", "quoted", "project"],
+      quoted: ["quoted", "project"],
+      projects: ["project"],
+    });
+    expect([...active.leadIds]).toEqual(["lead-only"]);
+    expect([...active.followedIds]).toEqual(["followed"]);
+    expect([...active.opportunityIds]).toEqual(["opportunity"]);
+    expect([...active.quotedIds]).toEqual(["quoted"]);
+  });
+
   it("同一批线索按销售机会去重，并按累计到达阶段逐层递减", () => {
     const result = buildCrmPipelineSnapshot({
       from: "2026-11-01",

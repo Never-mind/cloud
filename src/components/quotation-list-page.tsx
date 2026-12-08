@@ -17,6 +17,7 @@ import { NumberInput } from "./number-input";
 import { confirmDialog, notify } from "./app-dialog";
 import { LoadingBlock, TableSkeleton } from "./table-state";
 import { ProductMasterPicker } from "./customer-po-page";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Value = string | number | boolean | null | undefined;
 type Row = Record<string, Value>;
@@ -673,7 +674,7 @@ export function QuotationDetailPage({ id }: { id: string }) {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
         {summaryCards.map((card) => <div className="min-w-0 min-h-[84px] rounded border border-line bg-white px-4 py-3 shadow-sm" key={card.label}><div className="truncate text-xs text-ink-3" title={card.label}>{card.label}</div><div className="mt-2 truncate text-xl font-semibold text-ink" title={card.value}>{card.value}</div></div>)}
       </div>
-      {error ? <div className="border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger">{error}</div> : null}
+      <FormErrorNotice message={error} />
       {importReport ? <Panel>
         <div className="flex flex-wrap items-center gap-3 border-b border-line-soft px-4 py-3 text-sm"><strong>导入结果</strong><span className="text-ink-2">共 {importReport.total} 条，成功 {importReport.success} 条，失败 {importReport.failed.length} 条</span><button className="ml-auto text-ink-3 hover:text-ink" type="button" aria-label="关闭导入结果" title="关闭" onClick={() => setImportReport(null)}><X size={16} /></button></div>
         {importReport.failed.length ? <div className="overflow-auto"><table className="w-full border-collapse text-sm"><thead className="bg-canvas"><tr><th className="whitespace-nowrap border-b border-r border-line-soft px-3 py-3 text-left font-medium">Excel行号</th><th className="whitespace-nowrap border-b border-r border-line-soft px-3 py-3 text-left font-medium">匹配标识</th><th className="whitespace-nowrap border-b border-line-soft px-3 py-3 text-left font-medium">失败原因</th></tr></thead><tbody>{importReport.failed.map((failure) => <tr key={`${failure.rowNumber}-${failure.primaryKey}-${failure.error}`}><td className="border-b border-r border-line-soft px-3 py-2">{failure.rowNumber}</td><td className="border-b border-r border-line-soft px-3 py-2">{failure.primaryKey || "-"}</td><td className="border-b border-line-soft px-3 py-2 text-danger">{failure.error}</td></tr>)}</tbody></table></div> : null}

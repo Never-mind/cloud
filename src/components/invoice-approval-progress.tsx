@@ -14,6 +14,7 @@ import { VAT_APPROVAL_CODE } from "@/lib/vat-invoice-approval";
 import type { ReturnFileSummary } from "@/lib/invoice-approval-returns";
 import {InvoiceAllocationEditor} from "./invoice-allocation-editor";
 import {validateInvoiceAllocationPlan,type InvoiceAllocationPlan} from "@/lib/invoice-allocation";
+import {FormErrorNotice} from "./form-error-notice";
 
 type Group = { key: string; primary: ReturnFileSummary; files: ReturnFileSummary[]; registered: boolean; conflicting: boolean };
 type Approval = {
@@ -66,7 +67,7 @@ export function InvoiceApprovalProgress({ sourceType, sourceId, onSaved }: { sou
   return <section className="space-y-3">
     <div className="flex items-center gap-2"><GitBranch size={16} /><h3 className="text-sm font-medium">审批进度与回票</h3><Button disabled={loading} onClick={() => void load()} aria-label="刷新审批记录"><RefreshCw size={14} /></Button></div>
     <p className="text-xs text-ink-3">审批通过后，系统自动取回发票、识别并登记到对应{sourceType === "prepayment_contract" ? "合同" : "账期"}，无需再次确认。识别失败或存在冲突时会显示具体原因，可在此补充处理。</p>
-    {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+    <FormErrorNotice message={error} />
     {!loading && !error && !rows.length ? <p className="text-sm text-ink-3">暂无开票审批</p> : null}
     {rows.map(row => {
       let nodes: Array<{ name: string; status: string }> = [];
@@ -183,7 +184,7 @@ function ReturnedInvoiceReview({ fileId, onClose, onSaved }: { fileId: string; o
   }
   return <Modal title="回票信息确认" widthClass="max-w-5xl" onClose={() => { if (!lock.current) onClose(); }} footer={<><Button disabled={busy} onClick={onClose}>关闭</Button><Button tone="primary" disabled={busy || blocked || loadingTerms || !draft || !confirmed} onClick={() => void save()}>{busy ? "登记中…" : "确认并登记发票"}</Button></>}>
     <div className="space-y-4">
-      {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+      <FormErrorNotice message={error} />
       {warning ? <p className="text-sm text-amber-700">{warning}</p> : null}
       <div className="flex flex-wrap gap-3 text-xs">{files.map(file => <a key={file.id} className="inline-flex items-center gap-1 break-all text-primary" href={"/api/invoices/approval/returns?download=1&fileId=" + encodeURIComponent(file.id)}><Download size={14} />{file.fileName}</a>)}</div>
       <InvoiceRecognitionReview recognition={recognition} file={null} values={draft ?? {}} direction="income" />

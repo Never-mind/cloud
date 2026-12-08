@@ -17,6 +17,7 @@ import { notify } from "./app-dialog";
 import { formatDisplayValue } from "@/lib/display-format";
 import { paymentApprovalStatusLabel } from "@/lib/payment-approval-status";
 import { allocatePaymentAmount, paymentCents, paymentTaxAmounts } from "@/lib/cloud-payment-allocation";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Branch = "huawei" | "other" | "compute";
 type Option = { value: string; text: string };
@@ -420,11 +421,7 @@ export function CostPaymentApprovalModal({
       }
       widthClass="max-w-3xl"
     >
-      {error ? (
-        <div className="mb-3 rounded border border-danger-border-strong bg-danger-soft px-3 py-2 text-sm text-danger">
-          {error}
-        </div>
-      ) : null}
+      <FormErrorNotice className="mb-3" message={error} />
       {warnings.length ? (
         <div className="mb-3 rounded border border-warning-border-soft bg-warning-soft px-3 py-2 text-xs text-warning-ink">
           {warnings.map((warning) => <div key={warning} className="flex gap-1.5"><span>•</span><span>{warning}</span></div>)}
@@ -725,7 +722,7 @@ export function CostPaymentApprovalModal({
         <p className="mt-2 text-xs text-ink-3">
           飞书分享短链不能直接绑定，请在审批详情里复制审批单号，或填写 v4 instance_code。
         </p>
-        {bindError ? <div className="mt-3 rounded border border-danger-border-strong bg-danger-soft px-3 py-2 text-sm text-danger">{bindError}</div> : null}
+        <FormErrorNotice className="mt-3" message={bindError} />
       </Modal>
     ) : null}
     </>

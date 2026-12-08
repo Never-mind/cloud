@@ -4,6 +4,7 @@ import type { InvoiceRemovalPreview } from "@/lib/statement-invoice-removal";
 import { Modal } from "./modal";
 import { Button } from "./ui";
 import { notify } from "./app-dialog";
+import { FormErrorNotice } from "./form-error-notice";
 
 export function StatementInvoiceRemoveModal({ invoiceId, sourceId, sourceType, onClose, onRemoved, onBusyChange }: {
   invoiceId: string; sourceId: string; sourceType: "cloud_row" | "service_fee";
@@ -44,7 +45,7 @@ export function StatementInvoiceRemoveModal({ invoiceId, sourceId, sourceType, o
   return <Modal title={preview ? deleting ? "删除发票登记" : "作废发票登记" : "核对发票登记"} zClass="z-[110]"
     onClose={() => { if (!submitting.current) onClose(); }}
     footer={<><Button disabled={busy} onClick={onClose}>取消</Button><Button disabled={!preview || busy} tone="danger" onClick={() => void remove()}>{busy ? "处理中…" : deleting ? "确认删除登记" : "确认作废登记"}</Button></>}>
-    {error ? <p role="alert" className="mb-3 text-sm text-danger">{error}</p> : null}
+    <FormErrorNotice className="mb-3" message={error} />
     {preview ? <div className="space-y-3 text-sm">
       <p>发票号：<strong>{preview.invoiceNo}</strong> · 整票含税金额：{preview.currency} {Number(preview.total).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>
       <p className="break-all text-ink-2">原件：{preview.fileName || "—"}</p>

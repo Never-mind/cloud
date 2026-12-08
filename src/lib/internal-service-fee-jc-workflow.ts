@@ -68,6 +68,17 @@ export function calculateJcTotals(input: {
 
 export type JcMonth = { month: string; amount: number; reportingAmount?: number; source: string; locked: boolean };
 
+export function filterJcCandidatesForArchive<T extends { countryCode: string; ledgerId: string }>(
+  candidates: T[],
+  countryCode: string,
+  affectedLedgerIds?: Set<string>,
+) {
+  return candidates.filter((candidate) =>
+    (!countryCode || candidate.countryCode === countryCode)
+    && (!affectedLedgerIds || affectedLedgerIds.has(candidate.ledgerId)),
+  );
+}
+
 export function projectJcMonths(input: {
   lifetimeTotal: number;
   effectiveMonth: string;

@@ -3,6 +3,7 @@ import path from "node:path";
 import { loadEnvConfig } from "@next/env";
 import ExcelJS from "exceljs";
 import { closeDb, queryRows, type Row } from "../src/lib/db";
+import { buildManagementFeeMatches } from "../src/lib/management-fee-match";
 
 loadEnvConfig(process.cwd());
 
@@ -177,77 +178,11 @@ async function readSystemLedgers() {
   `);
 }
 
-function key(batchName: unknown, deviceCode: unknown) {
-  return `${String(batchName ?? "").trim()}|${String(deviceCode ?? "").trim()}`;
-}
-
-function shapeKey(deviceCode: unknown, modelCode: unknown, quantity: unknown) {
-  return `${String(deviceCode ?? "").trim()}|${String(modelCode ?? "").trim()}|${Number(quantity ?? 0)}`;
-}
-
-function startKey(deviceCode: unknown, quantity: unknown, startMonth: unknown) {
-  return `${String(deviceCode ?? "").trim()}|${Number(quantity ?? 0)}|${String(startMonth ?? "").slice(0, 7)}`;
-}
-
-function signature(row: AttachmentRow) {
-  return [
-    row.first24UnitUsd,
-    row.next36UnitUsd,
-    row.contractIncludingTaxUsd,
-    row.startMonth,
-  ].map((value) => value == null ? "" : Number(value).toFixed(6)).join("|");
-}
-
-function uniqueCandidate(rows: AttachmentRow[]) {
-  if (!rows.length) return null;
-  return new Set(rows.map(signature)).size === 1 ? rows[0] : null;
-}
-
 async function main() {
   const [attachmentRows, systemLedgers] = await Promise.all([readAttachment(), readSystemLedgers()]);
   const contracts = attachmentRows.filter((row) => row.type === "contract");
-  const exactGroups = new Map<string, AttachmentRow[]>();
-  const shapeGroups = new Map<string, AttachmentRow[]>();
-  const startGroups = new Map<string, AttachmentRow[]>();
-
-  for (const row of contracts) {
-    const exact = key(row.sequence, row.deviceCode);
-    const shape = shapeKey(row.deviceCode, row.modelCode, row.quantity);
-    const start = startKey(row.deviceCode, row.quantity, row.startMonth);
-    exactGroups.set(exact, [...(exactGroups.get(exact) ?? []), row]);
-    shapeGroups.set(shape, [...(shapeGroups.get(shape) ?? []), row]);
-    startGroups.set(start, [...(startGroups.get(start) ?? []), row]);
-  }
-
-  const matches = new Map<string, {
-    method: "批次+实例编码" | "实例编码+型号+数量" | "实例编码+数量+开始月";
-    rows: AttachmentRow[];
-  }>();
-  for (const ledger of systemLedgers) {
-    const exactRows = exactGroups.get(key(ledger.batchName, ledger.deviceCode)) ?? [];
-    if (exactRows.length) {
-      matches.set(ledger.ledgerId, {
-        method: "批次+实例编码",
-        rows: exactRows,
-      });
-      continue;
-    }
-    const shape = uniqueCandidate(shapeGroups.get(shapeKey(ledger.deviceCode, ledger.modelCode, ledger.quantity)) ?? []);
-    if (shape) {
-      matches.set(ledger.ledgerId, {
-        method: "实例编码+型号+数量",
-        rows: shapeGroups.get(shapeKey(ledger.deviceCode, ledger.modelCode, ledger.quantity)) ?? [],
-      });
-      continue;
-    }
-    const start = uniqueCandidate(startGroups.get(startKey(ledger.deviceCode, ledger.quantity, ledger.startMonth)) ?? []);
-    if (start) {
-      matches.set(ledger.ledgerId, {
-        method: "实例编码+数量+开始月",
-        rows: startGroups.get(startKey(ledger.deviceCode, ledger.quantity, ledger.startMonth)) ?? [],
-      });
-    }
-  }
+  const matching = buildManagementFeeMatches(systemLedgers, contracts);
+  const matches = matching.matches;
 
   const result = {
     generatedAt: new Date().toISOString(),
@@ -267,14 +202,16 @@ async function main() {
       attachmentSpares: attachmentRows.filter((row) => row.type === "spare").length,
       matchedSystemLedgers: matches.size,
       unmatchedSystemLedgers: systemLedgers.length - matches.size,
+      unusedAttachmentContracts: matching.unusedAttachmentRows.length,
     },
     systemLedgers,
     attachmentRows,
     matches: Object.fromEntries([...matches].map(([ledgerId, match]) => [ledgerId, {
       method: match.method,
-      rowNumbers: match.rows.map((row) => row.rowNumber),
-      selectedRow: match.rows.at(-1) ?? null,
-      candidateCount: match.rows.length,
+      rowNumbers: match.rowNumbers,
+      selectedRow: match.selectedRow,
+      candidateCount: match.candidateCount,
+      score: match.score,
     }])),
   };
 

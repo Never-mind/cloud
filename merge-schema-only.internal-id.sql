@@ -1187,6 +1187,7 @@ CREATE TABLE `merge_po_settlement_sales` (
   `internalId` int unsigned NOT NULL AUTO_INCREMENT COMMENT '数据库内部自增主键',
   `id` char(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '记录ID',
   `projectId` char(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '项目ID',
+  `sourceInvoiceId` char(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '来源收入发票ID；用于自动生成销售收入时幂等同步',
   `description` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '描述',
   `amount` decimal(18,4) NOT NULL DEFAULT '0.0000' COMMENT '金额',
   `currency` varchar(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'USD' COMMENT '币种',
@@ -1200,6 +1201,7 @@ CREATE TABLE `merge_po_settlement_sales` (
   `updatedAt` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`internalId`),
   UNIQUE KEY `uk_internal_legacy_merge_po_settlement_sales` (`id`),
+  UNIQUE KEY `uk_po_settlement_sales_source_invoice` (`sourceInvoiceId`),
   KEY `idx_po_settlement_sales_project` (`projectId`)
 ) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='项目结算销售收入明细';
 /*!40101 SET character_set_client = @saved_cs_client */;

@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { PoolConnection } from 'mysql2/promise';
-import { getDb, queryRows, execute, queryRowsInTransaction, executeInTransaction, type Row } from './db';
+import { getDb, queryRows, execute, queryRowsInTransaction, executeInTransaction, rewriteSqlTables, type Row } from './db';
+import { invalidateInternalServiceFeeReadCache } from './internal-service-fee-cache';
 
 const scope = new AsyncLocalStorage<PoolConnection>();
 export function feeQuery<T extends Row>(sql: string, params: Row = {}) {
@@ -10,7 +11,23 @@ export function feeQuery<T extends Row>(sql: string, params: Row = {}) {
 }
 export function feeExecute(sql: string, params: Row = {}) {
   const connection = scope.getStore();
-  return connection ? executeInTransaction(connection, sql, params) : execute(sql, params);
+  return (connection ? executeInTransaction(connection, sql, params) : execute(sql, params))
+    .finally(() => invalidateInternalServiceFeeReadCache());
+}
+
+/**
+ * 大型多行写入使用 mysql2 的数组展开能力，避免几万个命名占位符。
+ * SQL 中只应有一个 `VALUES ?` 占位符。
+ */
+export async function feeBulkMutation(sql: string, rows: unknown[][]) {
+  const connection = scope.getStore();
+  const executor = connection ?? getDb();
+  try {
+    const [result] = await executor.query(rewriteSqlTables(sql), [rows]);
+    return result;
+  } finally {
+    invalidateInternalServiceFeeReadCache();
+  }
 }
 
 // All management fee writes, archiving and linked contract mutations share one
@@ -30,8 +47,13 @@ export async function withInternalFeeTransaction<T>(work: () => Promise<T>): Pro
     try {
       const result = await scope.run(connection, work);
       await connection.commit();
+      invalidateInternalServiceFeeReadCache();
       return result;
-    } catch (error) { await connection.rollback(); throw error; }
+    } catch (error) {
+      await connection.rollback();
+      invalidateInternalServiceFeeReadCache();
+      throw error;
+    }
   } finally {
     try { if (acquired) await queryRowsInTransaction(connection, 'SELECT RELEASE_LOCK(:key)', {key: lockKey}); }
     finally { connection.release(); }

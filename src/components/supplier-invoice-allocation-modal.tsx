@@ -6,6 +6,7 @@ import type { InvoiceRecognition } from "@/lib/invoice-recognition-service";
 import { InvoiceRecognitionReview } from "./invoice-recognition-review";
 import { Modal } from "./modal";
 import { Button, Input, Select } from "./ui";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Source = { id:string;period:string;supplierId:string;supplierName:string;supplierPayableTotalAmount:string;supplierPayableCurrency:string;invoiceNo:string|null;invoiceTotalAmount:string|null;invoiceTaxRate:string|null;invoiceCurrency:string|null;invoiceDate:string|null;invoiceExchangeRate:string|null };
 type Attachment = { id:string;fileName:string };
@@ -70,7 +71,7 @@ export function SupplierInvoiceAllocationModal({ ownerIds,onClose,onSaved }:{ ow
     } catch(err){setError(err instanceof Error?err.message:"保存失败");}finally{setBusy(false);}
   }
   return <Modal title="供应商发票跨账期分摊" description="一张发票、一个发票号，按账期保存分摊金额；实付信息保持原值。" onClose={()=>{if(!busy)onClose();}} widthClass="max-w-4xl" footer={<><Button disabled={busy} onClick={onClose}>取消</Button><Button tone="primary" disabled={busy||loading||!!validation||!rows.length||(!attachmentId&&!dataUrl)} onClick={()=>void save()}>{busy?"处理中…":"确认分摊并保存"}</Button></>}>
-    {error?<p role="alert" className="mb-3 rounded bg-danger-soft p-3 text-sm text-danger">{error}</p>:null}
+    <FormErrorNotice className="mb-3" message={error} />
     {loading?<p className="p-6 text-center">正在加载所选账期…</p>:<>
       <div className="mb-4 flex flex-wrap items-center gap-3 rounded border border-line-soft bg-canvas p-3 text-sm"><span>{rows[0]?.supplierName} · {rows.length} 个账期</span><label className="cursor-pointer text-primary">{busy?"识别中…":"上传并识别共用发票"}<input disabled={busy} type="file" accept=".pdf,.xlsx,.xls,.png,.jpg,.jpeg" className="hidden" onChange={event=>{const f=event.target.files?.[0];if(f)void recognize(f);event.target.value="";}}/></label><span className="text-ink-3">{file?.name}</span></div>
       <label className="mb-4 block space-y-1 text-sm"><span>或从所选账期的已有附件选择</span><Select disabled={busy} className="w-full" value={attachmentId} onChange={event=>{setAttachmentId(event.target.value);setFile(null);setDataUrl("");setRecognition(null);}}><option value="">请选择共用发票附件</option>{attachments.map(a=><option key={a.id} value={a.id}>{a.fileName}</option>)}</Select></label>

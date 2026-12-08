@@ -15,6 +15,7 @@ import { broadcastMasterDataChanged } from "@/lib/workspace-events";
 import { buildDetailRoute, getReturnTo } from "@/lib/client-list-navigation";
 import { getEmbeddedRoute } from "@/lib/tab-workspace";
 import { CustomerProspectSources } from "./customer-prospect-sources";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Row = Record<string, string | number | boolean | null>;
 
@@ -161,6 +162,7 @@ export function PartyArchiveDetailPage({ config, id, related }: { config: Entity
     ...(scopeFields.length ? [{ id: "business-scope", label: "经营范围" }] : []),
     { id: "bank-accounts", label: "银行账户" },
     { id: "contacts", label: "联系人" },
+    ...(config.key === "customers" ? [{ id: "crm-opportunities", label: "销售机会" }] : []),
     { id: "attachments", label: "附件" },
   ];
 
@@ -194,7 +196,7 @@ export function PartyArchiveDetailPage({ config, id, related }: { config: Entity
             <Button className="h-9 w-9 px-0" onClick={() => void load()} aria-label="刷新" title="刷新"><RefreshCw size={15} /></Button>
           </div>
         </header>
-        {error ? <div className="border-b border-danger-border bg-danger-soft px-5 py-3 text-sm text-danger">{error}</div> : null}
+        <FormErrorNotice className="rounded-none border-x-0 border-t-0 px-5 py-3" message={error} />
         {notice ? <div className="border-b border-success-border bg-success-soft px-5 py-3 text-sm text-success-strong">{notice}</div> : null}
 
         <nav className="flex overflow-x-auto border-b border-line-soft bg-white px-5" aria-label="档案分区">
@@ -217,8 +219,8 @@ export function PartyArchiveDetailPage({ config, id, related }: { config: Entity
 
         <div id="bank-accounts">{related.filter((item) => item.title.includes("银行")).map((item) => <RelatedSection config={item} ownerId={id} editing={editing} enabled key={item.key} pendingRows={pendingRelatedRows[item.key] ?? []} persisted={!isCreate} onPendingRowsChange={(rows) => setPendingRelatedRows((current) => ({ ...current, [item.key]: rows }))} onError={setError} />)}</div>
         <div id="contacts">{related.filter((item) => item.title.includes("联系人")).map((item) => <RelatedSection config={item} ownerId={id} editing={editing} enabled key={item.key} pendingRows={pendingRelatedRows[item.key] ?? []} persisted={!isCreate} onPendingRowsChange={(rows) => setPendingRelatedRows((current) => ({ ...current, [item.key]: rows }))} onError={setError} />)}</div>
-        <div id="attachments"><AttachmentsSection config={config} ownerId={id} attachments={attachments} editing={editing && !isCreate} onAttachmentsChange={setAttachments} onError={setError} /></div>
         {config.key === "customers" && !isCreate ? <CustomerProspectSources customerId={id} /> : null}
+        <div id="attachments"><AttachmentsSection config={config} ownerId={id} attachments={attachments} editing={editing && !isCreate} onAttachmentsChange={setAttachments} onError={setError} /></div>
       </Panel>
     </div>
   );

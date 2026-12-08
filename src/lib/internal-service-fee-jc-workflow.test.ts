@@ -1,8 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { allocateJcBalance, calculateJcTotals, contractMonth, jcComponentId, projectJcMonths } from './internal-service-fee-jc-workflow';
+import { allocateJcBalance, calculateJcTotals, contractMonth, filterJcCandidatesForArchive, jcComponentId, projectJcMonths } from './internal-service-fee-jc-workflow';
 
 const base = {startMonth:'2024-01-01',quantity:32,first24UnitPrice:100,vatRate:0};
 const change = {itemId:'line-1',adjustmentNo:'JC1',effectiveMonth:'2025-08-01',quantity:32,first24UnitPrice:90};
+
+describe('JC archive scope', () => {
+  it('checks only JC candidates tied to the ledger rows being archived', () => {
+    const candidates = [
+      {countryCode:'CL',ledgerId:'CL-1'},
+      {countryCode:'CL',ledgerId:'CL-ADJUSTED'},
+      {countryCode:'BR',ledgerId:'BR-1'},
+    ];
+    expect(filterJcCandidatesForArchive(candidates,'CL',new Set(['CL-1']))).toEqual([
+      {countryCode:'CL',ledgerId:'CL-1'},
+    ]);
+  });
+});
 
 describe('JC management fees', () => {
   it('counts only first-24 price changes and spreads through the original month 60', () => {

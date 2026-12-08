@@ -38,6 +38,27 @@ describe("homepage service fees", () => {
     expect(rows[0]).toMatchObject({ currency: "USD", serviceFeeTotal: 125, status: "ready" });
   });
 
+  it("builds a footer total for every month without mixing currencies", () => {
+    const rows = aggregateServiceFeesByCountryMonthCurrency([
+      { writeOffMonth: "2026-07", countryCode: "BR", serviceFeeCurrency: "USD", serviceFeeAmount: 100 },
+      { writeOffMonth: "2026-07", countryCode: "MX", serviceFeeCurrency: "MXN", serviceFeeAmount: 300 },
+      { writeOffMonth: "2026-08", countryCode: "CL", serviceFeeCurrency: "USD", serviceFeeAmount: 50 },
+    ]);
+    const view = buildServiceFeeView(rows);
+    expect(view.monthTotals).toEqual([
+      [],
+      [
+        { currency: "MXN", serviceFeeTotal: 300, status: "ready" },
+        { currency: "USD", serviceFeeTotal: 100, status: "ready" },
+      ],
+      [{ currency: "USD", serviceFeeTotal: 50, status: "ready" }],
+    ]);
+    expect(view.totalsByCurrency).toEqual([
+      { currency: "MXN", serviceFeeTotal: 300, status: "ready" },
+      { currency: "USD", serviceFeeTotal: 150, status: "ready" },
+    ]);
+  });
+
   it("does not present partial USD totals as complete when a BR rate is missing", () => {
     const rows = aggregateServiceFeesByCountryMonthCurrency([
       { writeOffMonth: "2026-07", countryCode: "BR", serviceFeeCurrency: "USD", serviceFeeAmount: 100 },

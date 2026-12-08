@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState, useCallback } from "react";
-import { AlertCircle, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { Button, Input } from "./ui";
 import { notify } from "./app-dialog";
 import type { ApprovalPanelState } from "./invoice-approval-panel";
@@ -12,6 +12,7 @@ import { usePartnerOptions } from "./use-invoice-partner-options";
 import {InvoiceAllocationEditor} from "./invoice-allocation-editor";
 import {allocationTotals,validateInvoiceAllocationPlan,type InvoiceAllocationPlan} from "@/lib/invoice-allocation";
 import type { InvoiceAttachmentOption } from "@/lib/invoice-approval-attachments";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Prefill = {
   draft: VatDraft; sourceNo: string; period: string;
@@ -97,7 +98,7 @@ export function VatInvoiceApprovalPanel({ sourceType, sourceId, sourceIds, onSta
   return <div className="space-y-4">
     <div className="flex items-center justify-between gap-2"><span className="text-sm text-ink-2">增值税开票申请 · CLOUD</span><Button disabled={loading || submitting || readingAttachments} onClick={() => void load(true)}><RefreshCw size={14} />刷新选项</Button></div>
     {loading ? <p className="text-sm text-ink-3">正在读取增值税审批表单…</p> : null}
-    {[error, ...(data?.blockers ?? []), data?.existingApproval ? "该单据已有审批：" + (data.existingApproval.serialNumber || data.existingApproval.instanceCode) : ""].filter(Boolean).map(message => <p key={message} role="alert" className="flex items-start gap-2 text-sm text-danger"><AlertCircle size={16} className="shrink-0" />{message}</p>)}
+    <FormErrorNotice message={[error, ...(data?.blockers ?? []), data?.existingApproval ? "该单据已有审批：" + (data.existingApproval.serialNumber || data.existingApproval.instanceCode) : ""].filter(Boolean).join("\n")} />
     {draft && data ? <fieldset disabled={submitting || loading} className="space-y-4">
       <InvoiceApprovalPartners customerOptions={customerOptions} unitOptions={unitOptions}
         customerId={draft.customerId ?? ""} undertakingUnitId={draft.undertakingUnitId ?? ""}

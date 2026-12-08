@@ -1,5 +1,5 @@
 import { Fragment } from "react";
-import type { CloudMonthlyAmounts, DashboardServiceFeeSummary, buildCloudFinancialView, buildServiceFeeView } from "@/lib/dashboard-workflow";
+import type { CloudMonthlyAmounts, DashboardServiceFeeCurrencyTotal, DashboardServiceFeeSummary, buildCloudFinancialView, buildServiceFeeView } from "@/lib/dashboard-workflow";
 import { formatMoneyValue } from "@/lib/display-format";
 import { TableStateContent } from "./table-state";
 
@@ -18,9 +18,18 @@ export function cloudAmountText(value: CloudMonthlyAmounts | null, metric: keyof
   return value[metric] === null ? "待补全" : formatMoneyValue(value[metric]);
 }
 
+function ServiceFeeTotalCell({ totals, showCurrency }: { totals: DashboardServiceFeeCurrencyTotal[]; showCurrency: boolean }) {
+  if (!totals.length) return <>—</>;
+  return <div className="flex flex-col items-end gap-0.5">
+    {totals.map((total) => <span key={total.currency}>{showCurrency ? `${total.currency} ` : ""}{serviceFeeText(total)}</span>)}
+  </div>;
+}
+
 export function ServiceFeeMatrix({ view, loading }: { view: ReturnType<typeof buildServiceFeeView>; loading: boolean }) {
   const brMonths = view.rows.filter((row) => row.countryCode === "BR").flatMap((row) => row.values).filter((value): value is DashboardServiceFeeSummary => value !== null);
   const pending = view.rows.some((row) => row.total.status !== "ready");
+  const currencies = [...new Set(view.rows.map((row) => row.currency))].sort();
+  const showCurrencyInTotals = currencies.length > 1;
   return (
     <>
       <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-3" aria-label="服务费分币种合计">
@@ -42,6 +51,15 @@ export function ServiceFeeMatrix({ view, loading }: { view: ReturnType<typeof bu
             </tr>)}
             {!view.rows.length ? <tr><td className="py-8 text-center text-ink-3" colSpan={view.months.length + 2}><TableStateContent empty="暂无服务费数据" loading={loading} /></td></tr> : null}
           </tbody>
+          {view.rows.length ? <tfoot className="bg-surface-2 font-medium text-ink"><tr>
+            <th scope="row" className={`${headerClass} text-left`}>合计{currencies.length === 1 ? `（${currencies[0]}）` : ""}</th>
+            {view.monthTotals.map((totals, index) => <td className={cellClass} key={view.months[index]}>
+              <ServiceFeeTotalCell showCurrency={showCurrencyInTotals} totals={totals} />
+            </td>)}
+            <td className={cellClass}>
+              <ServiceFeeTotalCell showCurrency={showCurrencyInTotals} totals={view.totalsByCurrency} />
+            </td>
+          </tr></tfoot> : null}
         </table>
       </div>
       {brMonths.length ? <details className="mt-3 text-xs text-ink-3">

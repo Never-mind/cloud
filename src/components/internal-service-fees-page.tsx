@@ -11,11 +11,29 @@ import { TableColumnMenu, type TableFilterOption, type TableSortOrder } from "./
 import { useRequestGuard } from "@/lib/table-query-client";
 import { Button, Input, Panel, Textarea } from "./ui";
 import { NumberInput } from "./number-input";
+import { Modal } from "./modal";
 import { confirmDialog, notify } from "./app-dialog";
 import { TableStateContent } from "./table-state";
+import { InternalServiceFeeSummaryPanel } from "./internal-service-fee-summary-panel";
 
 type Row = Record<string, string | number | boolean | null>;
 type ListResponse = { rows: Row[]; total: number; totalAmount: number; page: number; pageSize: number; totalPages: number; initialization?:{initializedLedgers:number;pendingLedgers:number;monthlyRows:number} };
+type ArchiveRateRequirement = {
+  key: string;
+  countryCode: string;
+  sourceCurrency: string;
+  targetCurrency: string;
+  procurementCurrency: string;
+  startMonth: string;
+  ledgerCount: number;
+  rowCount: number;
+};
+type ArchivePreview = {
+  archiveMonth: string;
+  countryCode: string;
+  itemCount: number;
+  requirements: ArchiveRateRequirement[];
+};
 
 const columns: Array<{ key: string; label: string; type?: string }> = [
   { key: "writeOffMonth", label: "核算月份", type: "date" },
@@ -69,6 +87,11 @@ export function InternalServiceFeesPage() {
   const [adjustmentAmount, setAdjustmentAmount] = useState("");
   const [adjustmentReason, setAdjustmentReason] = useState("");
   const [archiveMonth, setArchiveMonth] = useState("");
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archivePreview, setArchivePreview] = useState<ArchivePreview | null>(null);
+  const [archiveRates, setArchiveRates] = useState<Record<string, string>>({});
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveSaving, setArchiveSaving] = useState(false);
 
   function buildParams(nextPage: number, nextPageSize: number, exportAll = false) {
     const params = new URLSearchParams();
@@ -178,18 +201,64 @@ export function InternalServiceFeesPage() {
     await loadData();
   }
 
+  async function openArchive() {
+    if (!archiveMonth) return notify("请选择对账月份", "error");
+    setArchiveOpen(true);
+    setArchiveLoading(true);
+    setArchivePreview(null);
+    try {
+      const params = new URLSearchParams({ archiveMonth });
+      if (countryCode.trim()) params.set("countryCode", countryCode.trim());
+      const response = await fetch(`/api/internal-service-fees/archive?${params}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "管理费对账预检失败");
+      setArchivePreview(data as ArchivePreview);
+      setArchiveRates(Object.fromEntries((data.requirements ?? []).map((item: ArchiveRateRequirement) => [item.key, ""])));
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "管理费对账预检失败", "info");
+      setArchiveOpen(false);
+    } finally {
+      setArchiveLoading(false);
+    }
+  }
+
   async function archiveSelectedMonth() {
     if (!archiveMonth) return notify("请选择对账月份", "error");
-    if (!await confirmDialog(`确认生成 ${archiveMonth.slice(0, 7)} 的管理费对账单吗？生成后该月金额不可再自动修改。`)) return;
-    const response = await fetch("/api/internal-service-fees/archive", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ countryCode, archiveMonth }),
+    if (!archivePreview) return;
+    const missingRate = archivePreview.requirements.find((item) => {
+      const rate = Number(archiveRates[item.key]);
+      return !Number.isFinite(rate) || rate <= 0;
     });
-    const data = await response.json();
-    if (!response.ok) return notify(data.error ?? "生成对账单失败", "info");
-    await loadData();
-    notify(`已生成管理费对账单：${data.snapshotNo}`, "info");
+    if (missingRate) return notify(`请填写 ${missingRate.countryCode} ${missingRate.startMonth.slice(0, 7)} 的折算汇率`, "error");
+    if (!await confirmDialog(`确认生成 ${archiveMonth.slice(0, 7)} 的管理费对账单吗？生成后该月金额不可再自动修改。`)) return;
+    setArchiveSaving(true);
+    try {
+      const response = await fetch("/api/internal-service-fees/archive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          countryCode,
+          archiveMonth,
+          exchangeRates: archivePreview.requirements.map((item) => ({
+            countryCode: item.countryCode,
+            sourceCurrency: item.sourceCurrency,
+            targetCurrency: item.targetCurrency,
+            procurementCurrency: item.procurementCurrency,
+            startMonth: item.startMonth,
+            rate: Number(archiveRates[item.key]),
+          })),
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "生成对账单失败");
+      setArchiveOpen(false);
+      await loadData();
+      notify(`已生成管理费对账单：${data.snapshotNo}`, "success");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "生成对账单失败", "info");
+    } finally {
+      setArchiveSaving(false);
+    }
   }
 
   async function exportCsv() {
@@ -217,6 +286,7 @@ export function InternalServiceFeesPage() {
         <p className="mt-1 text-sm text-ink-3">显示已初始化实例的月度管理费计划；自动分摊金额不代表已登记历史或已对账。同一批次中的其他实例可能仍待初始化。</p>
         {initialization&&<p className="mt-2 text-sm text-ink-2">已初始化 {initialization.initializedLedgers} 条 · 待初始化 {initialization.pendingLedgers} 条 · 月度计划 {initialization.monthlyRows} 条</p>}
       </div>
+      <InternalServiceFeeSummaryPanel />
       <Panel>
         <div className="flex flex-wrap items-center gap-2 border-b border-line-soft p-4">
           <Input placeholder="搜索需求单、PO、实例编码或英文名称" value={keyword} onChange={(event) => setKeyword(event.target.value)} />
@@ -234,7 +304,7 @@ export function InternalServiceFeesPage() {
         <div className="flex flex-wrap items-center gap-2 border-b border-line-soft bg-surface-2 px-4 py-3 text-sm text-ink-2">
           <span>当前筛选 {total} 条，报告币种管理费合计 {formatValue(totalAmount, "money")}</span>
           <Input className="ml-auto min-w-[150px]" type="month" value={archiveMonth} onChange={(event) => setArchiveMonth(event.target.value)} />
-          <Button onClick={() => void archiveSelectedMonth()}><Archive size={15} />生成对账单</Button>
+          <Button onClick={() => void openArchive()}><Archive size={15} />生成对账单</Button>
         </div>
         <StickyTable className="table-scroll table-viewport overflow-auto" tableKey="internal-service-fees">
           <table className="w-full min-w-[2160px] border-collapse text-sm">
@@ -252,6 +322,73 @@ export function InternalServiceFeesPage() {
         <div className="grid gap-3 p-4 sm:grid-cols-2"><Input type="month" value={adjustmentStart} onChange={(event) => setAdjustmentStart(event.target.value)} /><Input type="month" value={adjustmentEnd} onChange={(event) => setAdjustmentEnd(event.target.value)} /><NumberInput step="0.01" placeholder="每月管理费（未税）" value={adjustmentAmount} onChange={(text) => setAdjustmentAmount(text)} /><Textarea className="min-h-9" placeholder="调整原因" value={adjustmentReason} onChange={(event) => setAdjustmentReason(event.target.value)} /></div>
         <div className="flex justify-end gap-2 border-t border-line-soft p-3"><Button onClick={() => setAdjustingRow(null)}>取消</Button><Button tone="primary" onClick={() => void saveAdjustment()}>确认调整并重算剩余月份</Button></div>
       </Panel>}
+      {archiveOpen && <Modal
+        title={`生成管理费对账单 · ${archiveMonth.slice(0, 7)}`}
+        description="若存在跨币种合同，请先补齐折算汇率；汇率口径为 1 报告币种对应的合同币种金额。"
+        widthClass="max-w-4xl"
+        onClose={() => { if (!archiveSaving) setArchiveOpen(false); }}
+        footer={<>
+          <Button disabled={archiveSaving} onClick={() => setArchiveOpen(false)}>取消</Button>
+          <Button
+            tone="primary"
+            disabled={archiveSaving || archiveLoading || !archivePreview || archivePreview.itemCount === 0 || archivePreview.requirements.some((item) => {
+              const rate = Number(archiveRates[item.key]);
+              return !Number.isFinite(rate) || rate <= 0;
+            })}
+            onClick={() => void archiveSelectedMonth()}
+          >
+            {archiveSaving ? "正在生成…" : "保存汇率并生成对账单"}
+          </Button>
+        </>}
+      >
+        {archiveLoading ? <div className="py-12 text-center text-sm text-ink-3">正在检查汇率和可对账明细…</div> : archivePreview ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-4 border border-line-soft bg-surface-2 px-4 py-3 text-sm text-ink-2">
+              <span>可生成明细：<b className="text-ink">{archivePreview.itemCount}</b> 条</span>
+              <span>缺少汇率：<b className={archivePreview.requirements.length ? "text-warning-ink" : "text-success-strong"}>{archivePreview.requirements.length}</b> 组</span>
+              <span>国家：{archivePreview.countryCode || "全部"}</span>
+            </div>
+            {archivePreview.itemCount === 0 ? <div className="border border-warning-border bg-warning-soft px-4 py-3 text-sm text-warning-ink">该月份没有未对账的管理费明细。</div> : null}
+            {archivePreview.requirements.length ? (
+              <div className="overflow-auto border border-line-soft">
+                <table className="w-full min-w-[760px] border-collapse text-sm">
+                  <thead className="bg-canvas">
+                    <tr>{["国家", "合同起始月", "币种口径", "涉及合同", "折算汇率"].map((label) => <th className="whitespace-nowrap border-b border-r border-line-soft px-3 py-3 text-left font-medium" key={label}>{label}</th>)}</tr>
+                  </thead>
+                  <tbody>
+                    {archivePreview.requirements.map((requirement) => (
+                      <tr key={requirement.key}>
+                        <td className="border-b border-r border-line-soft px-3 py-2">{requirement.countryCode}</td>
+                        <td className="border-b border-r border-line-soft px-3 py-2">{requirement.startMonth.slice(0, 7)}</td>
+                        <td className="border-b border-r border-line-soft px-3 py-2">
+                          {requirement.sourceCurrency} → {requirement.targetCurrency}
+                        </td>
+                        <td className="border-b border-r border-line-soft px-3 py-2">{requirement.ledgerCount} 条</td>
+                        <td className="border-b border-line-soft px-3 py-2">
+                          <div className="flex min-w-[240px] items-center gap-2">
+                            <span className="whitespace-nowrap text-xs text-ink-3">1 {requirement.targetCurrency} =</span>
+                            <NumberInput
+                              aria-label={`${requirement.countryCode} ${requirement.startMonth.slice(0, 7)} ${requirement.targetCurrency} 折算 ${requirement.sourceCurrency} 汇率`}
+                              min="0"
+                              step="0.000001"
+                              value={archiveRates[requirement.key] ?? ""}
+                              onChange={(value) => setArchiveRates((current) => ({ ...current, [requirement.key]: value }))}
+                            />
+                            <span className="whitespace-nowrap text-xs text-ink-3">{requirement.sourceCurrency}</span>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="border border-success-border bg-success-soft px-4 py-3 text-sm text-success-strong">当前月份所需汇率已齐全，可以直接生成对账单。</div>
+            )}
+            <p className="text-xs text-ink-3">例如 BR 的 CNY 合同、USD 报告口径应填写“1 USD = 7.2 CNY”。保存后会重算未对账月份，并继续生成该月对账单。</p>
+          </div>
+        ) : null}
+      </Modal>}
     </div>
   );
 }

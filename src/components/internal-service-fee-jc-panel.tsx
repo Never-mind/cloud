@@ -9,6 +9,7 @@ import { TableStateContent } from "./table-state";
 import { Button, Input, Panel, Select, Textarea } from "./ui";
 import { Modal } from "./modal";
 import { confirmDialog } from "./app-dialog";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Amount = number | string | null;
 type JcRow = {
@@ -326,7 +327,7 @@ function JcEditor({ id, detailId, onClose, onSaved, onBusyChange }: {
         <Button type="button" disabled={busy || loading} onClick={() => { setNotice(""); setReload((value) => value + 1); }}>重新加载详情</Button>
       </div>
     </div>
-    {error && <p role="alert" className="rounded border border-danger-border bg-danger-soft p-3 text-sm text-danger">{error}</p>}
+    <FormErrorNotice message={error} />
     {notice && <p role="status" className="rounded bg-success-soft p-3 text-sm text-success">{notice}</p>}
     {loading && <p role="status" className="py-6 text-center text-sm text-ink-3">正在加载JC详情…</p>}
     {component && detail && <>
@@ -478,7 +479,7 @@ export function InternalServiceFeeJcPanel() {
         <Button type="submit" tone="secondary" disabled={loading}><Search size={15} aria-hidden="true" />查询</Button>
         <Button type="button" disabled={loading} onClick={() => setReload((value) => value + 1)}><RefreshCw size={15} aria-hidden="true" />刷新</Button>
       </form>
-      {error && <p role="alert" className="m-4 rounded border border-danger-border bg-danger-soft p-3 text-sm text-danger">{error}</p>}
+      <FormErrorNotice className="m-4" message={error} />
       {loading && <p role="status" className="px-4 py-2 text-sm text-ink-3">正在加载JC列表…</p>}
       <div className="table-scroll max-h-[480px] overflow-auto" aria-busy={loading}>
         <table className="w-full min-w-[1700px] border-collapse text-sm">

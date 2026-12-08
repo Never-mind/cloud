@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Row } from "./db";
+import { cachedInternalServiceFeeRead } from "./internal-service-fee-cache";
 import { DEFAULT_PAGE_SIZE, normalizePageSize } from "./pagination";
 import { feeExecute as execute, feeQuery as query, withInternalFeeTransaction } from "./internal-service-fee-db";
 import {
@@ -41,31 +42,33 @@ type SpareRow = Row & {
 };
 
 export async function internalServiceFeeSpareSchemaAvailable() {
-  const [row] = await query<Row>(`
-    SELECT
-      SUM(COLUMN_NAME='ledgerType') AS ledgerType,
-      SUM(COLUMN_NAME='spareProcurementCost') AS spareProcurementCost,
-      SUM(COLUMN_NAME='spareFirst24MonthlyAmount') AS spareFirst24MonthlyAmount,
-      SUM(COLUMN_NAME='spareNext36MonthlyAmount') AS spareNext36MonthlyAmount,
-      SUM(COLUMN_NAME='spareBusinessKey') AS spareBusinessKey,
-      SUM(COLUMN_NAME='notes') AS notes,
-      SUM(COLUMN_NAME='voidedAt') AS voidedAt
-    FROM information_schema.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'merge_power_internalserviceledgers'
-  `);
-  const [audit] = await query<Row>(`
-    SELECT COUNT(*) AS count
-    FROM information_schema.TABLES
-    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'merge_power_internalservicespareaudits'
-  `);
-  return Number(row?.ledgerType ?? 0) > 0
-    && Number(row?.spareProcurementCost ?? 0) > 0
-    && Number(row?.spareFirst24MonthlyAmount ?? 0) > 0
-    && Number(row?.spareNext36MonthlyAmount ?? 0) > 0
-    && Number(row?.spareBusinessKey ?? 0) > 0
-    && Number(row?.notes ?? 0) > 0
-    && Number(row?.voidedAt ?? 0) > 0
-    && Number(audit?.count ?? 0) > 0;
+  return cachedInternalServiceFeeRead("schema:spares", 300_000, async () => {
+    const [row] = await query<Row>(`
+      SELECT
+        SUM(COLUMN_NAME='ledgerType') AS ledgerType,
+        SUM(COLUMN_NAME='spareProcurementCost') AS spareProcurementCost,
+        SUM(COLUMN_NAME='spareFirst24MonthlyAmount') AS spareFirst24MonthlyAmount,
+        SUM(COLUMN_NAME='spareNext36MonthlyAmount') AS spareNext36MonthlyAmount,
+        SUM(COLUMN_NAME='spareBusinessKey') AS spareBusinessKey,
+        SUM(COLUMN_NAME='notes') AS notes,
+        SUM(COLUMN_NAME='voidedAt') AS voidedAt
+      FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'merge_power_internalserviceledgers'
+    `);
+    const [audit] = await query<Row>(`
+      SELECT COUNT(*) AS count
+      FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'merge_power_internalservicespareaudits'
+    `);
+    return Number(row?.ledgerType ?? 0) > 0
+      && Number(row?.spareProcurementCost ?? 0) > 0
+      && Number(row?.spareFirst24MonthlyAmount ?? 0) > 0
+      && Number(row?.spareNext36MonthlyAmount ?? 0) > 0
+      && Number(row?.spareBusinessKey ?? 0) > 0
+      && Number(row?.notes ?? 0) > 0
+      && Number(row?.voidedAt ?? 0) > 0
+      && Number(audit?.count ?? 0) > 0;
+  });
 }
 
 async function requireSpareSchema() {
@@ -96,16 +99,7 @@ export async function listInternalServiceSpares(searchParams: URLSearchParams) {
     params.status = status;
   }
   const where = `WHERE ${conditions.join(" AND ")}`;
-  const [{ total: totalValue }] = await query<Row>(
-    `SELECT COUNT(*) AS total FROM internalserviceledgers ledger ${where}`,
-    params,
-  );
-  const total = Number(totalValue ?? 0);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const page = Math.min(requestedPage, totalPages);
-  params.limit = pageSize;
-  params.offset = (page - 1) * pageSize;
-  const rows = await query<SpareRow>(`
+  const selectRows = (rowsPage: number) => query<SpareRow>(`
     SELECT
       ledger.ledgerId,
       ledger.countryCode,
@@ -148,7 +142,16 @@ export async function listInternalServiceSpares(searchParams: URLSearchParams) {
       ledger.batchName,
       ledger.nameEn
     LIMIT :limit OFFSET :offset
-  `, { ...params, activeStatus: SPARE_STATUS_ACTIVE });
+  `, { ...params, limit: pageSize, offset: (rowsPage - 1) * pageSize, activeStatus: SPARE_STATUS_ACTIVE });
+  const [summaryRows, initialRows] = await Promise.all([
+    query<Row>(`SELECT COUNT(*) AS total FROM internalserviceledgers ledger ${where}`, params),
+    selectRows(requestedPage),
+  ]);
+  const [{ total: totalValue }] = summaryRows;
+  const total = Number(totalValue ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, totalPages);
+  const rows = page === requestedPage ? initialRows : await selectRows(page);
   return { rows: rows.map(normalizeSpareRow), total, page, pageSize, totalPages };
 }
 

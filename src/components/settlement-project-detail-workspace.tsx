@@ -27,6 +27,7 @@ import { TableColumnMenu, type TableFilterOption, type TableSortOrder } from "./
 import { fetchAllEntityRows } from "@/lib/client-entity-fetch";
 import { normalizeDateOnlyValue } from "@/lib/date-only";
 import { useWorkspaceDataRefresh } from "@/lib/workspace-events";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Item = {
   id: string; productCode: string; productName: string; brand: string | null; plannedQty: number; purchaseQty: number;
@@ -110,7 +111,7 @@ const invoiceDataColumns: Column[] = [
   { key: "currency", label: "发票币种", sortable: true, filterable: true },
   { key: "exchangeRate", label: "发票汇率", type: "money", sortable: true, filterable: true },
   { key: "paymentApprovalStatus", label: "审批状态" },
-  { key: "isPaid", label: "是否支付", sortable: true, filterable: true },
+  { key: "isPaid", label: "是否确认", sortable: true, filterable: true },
   { key: "isInvoiced", label: "是否开票", sortable: true, filterable: true },
   { key: "usdAmount", label: "USD金额", type: "money", sortable: true, filterable: true },
 ];
@@ -321,7 +322,11 @@ export function SettlementProjectDetailWorkspace() {
   async function toggleInvoiceStatus(invoiceId: string, field: "isPaid" | "isInvoiced", checked: boolean) {
     const invoice = detail?.invoices.find((item) => item.id === invoiceId);
     if (!invoice) return;
-    await write(`/api/po/settlement-projects/${encodeURIComponent(projectId)}/invoices/${encodeURIComponent(invoiceId)}`, "PUT", { ...draftInvoice(invoice), [field]: checked });
+    const next = draftInvoice(invoice);
+    if (invoice.type === "income" && field === "isPaid" && checked && !next.actualReceiptDate) {
+      next.actualReceiptDate = new Date().toISOString().slice(0, 10);
+    }
+    await write(`/api/po/settlement-projects/${encodeURIComponent(projectId)}/invoices/${encodeURIComponent(invoiceId)}`, "PUT", { ...next, [field]: checked });
   }
 
   async function uploadAttachment(event: ChangeEvent<HTMLInputElement>) {
@@ -352,7 +357,7 @@ export function SettlementProjectDetailWorkspace() {
         <span className="text-line">/</span><h1 className="text-xl font-medium text-ink">{project.projectNo}</h1><span className={`rounded px-2 py-1 text-xs ${statusClass(project.status)}`}>{statusLabel(project.status)}</span>
         <div className="ml-auto flex gap-2"><a className="inline-flex h-9 items-center gap-1 rounded border border-line bg-white px-3 text-sm text-ink-2 hover:opacity-85" href={`/api/po/settlement-projects/${encodeURIComponent(projectId)}/export`}><Download size={15} />导出</a>{nextStatus ? <Button tone={nextStatus === "closed" ? "success" : "primary"} disabled={busy || (nextStatus === "procurement_completed" && !canCompleteProcurement)} onClick={() => void changeStatus()}><Check size={15} />{nextStatus === "procurement_completed" ? "采购完成" : nextStatus === "accepting" ? "进入验收" : nextStatus === "acceptance_completed" ? "验收完成" : "完结项目"}</Button> : null}</div>
       </div>
-      {error ? <div className="border border-tag-red-border bg-tag-red px-3 py-2 text-sm text-tag-red-fg">{error}<button className="ml-3 underline" type="button" onClick={() => setError("")}>关闭</button></div> : null}
+      <FormErrorNotice message={error} />
       {notice ? <div className="border border-success-border bg-success-soft px-3 py-2 text-sm text-success-strong">{notice}</div> : null}
       <Panel>
         <div className="border-b border-line-soft p-4"><h2 className="font-medium text-ink">项目结算主单</h2></div>
@@ -544,7 +549,7 @@ function InvoiceSection({ invoices, allInvoices, draft, editing, partners, busy,
                 const fieldValue = invoiceColumnValue(column.key, invoice, preview);
                 const toggleField = isInvoiceToggleField(column.key);
                 return <td className="max-w-[210px] truncate whitespace-nowrap border-b border-r border-line-soft px-3 py-3" key={column.key}>
-                  {isEditing && editableInvoiceField(column.key) && !toggleField ? <InvoiceInput invoice={invoice} value={value} field={column.key} partners={partners} onChange={(next, patch) => onInvoiceChange(column.key, next, patch)} /> : column.key === "paymentApprovalStatus" ? <PaymentApprovalBadge invoice={invoice} /> : toggleField ? <Toggle checked={Boolean(isEditing ? value[column.key] : invoice[column.key as "isPaid" | "isInvoiced"])} disabled={readOnly || busy} onChange={(checked) => isEditing ? onInvoiceChange(column.key, checked) : onToggle(invoice.id, column.key as "isPaid" | "isInvoiced", checked)} label={column.key === "isPaid" ? "支付" : "开票"} /> : formatColumnValue(column.key, fieldValue, column.type)}
+                  {isEditing && editableInvoiceField(column.key) && !toggleField ? <InvoiceInput invoice={invoice} value={value} field={column.key} partners={partners} onChange={(next, patch) => onInvoiceChange(column.key, next, patch)} /> : column.key === "paymentApprovalStatus" ? <PaymentApprovalBadge invoice={invoice} /> : toggleField ? <Toggle checked={Boolean(isEditing ? value[column.key] : invoice[column.key as "isPaid" | "isInvoiced"])} disabled={readOnly || busy} onChange={(checked) => isEditing ? onInvoiceChange(column.key, checked) : onToggle(invoice.id, column.key as "isPaid" | "isInvoiced", checked)} label={column.key === "isPaid" ? invoice.type === "income" ? "收入" : "付款" : "开票"} /> : formatColumnValue(column.key, fieldValue, column.type)}
                 </td>;
               })}
               <td className="whitespace-nowrap border-b border-r border-line-soft px-3 py-3"><div className="space-y-2">{attachments.map((attachment) => <div className="flex max-w-[280px] items-center gap-2" key={attachment.id}><span className="min-w-0 flex-1 truncate" title={attachment.fileName}>{attachment.fileName}</span><IconLink href={`/api/po/settlement-projects/${attachment.projectId}/invoices/${invoice.id}/attachments/${attachment.id}/download`} label="下载附件"><Download size={15} /></IconLink>{true ? <IconButton icon={<Trash2 size={15} />} label="删除附件" onClick={() => onDeleteAttachment(attachment.id)} tone="danger" /> : null}</div>)}{!attachments.length ? <div className="flex items-center gap-2"><Input className="min-w-[150px]" placeholder="附件说明" value={attachmentDescriptions[invoice.id] ?? ""} onChange={(event) => onAttachmentDescriptionChange(invoice.id, event.target.value)} /><UploadIconButton icon={<Paperclip size={15} />} label="上传发票附件" onFile={(event) => void onUpload(invoice.id, event)} /></div> : null}{null}</div></td>

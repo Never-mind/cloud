@@ -3,6 +3,7 @@ import { CRM_DATE_TIME_ZONE, recentCrmMonthRange } from "./crm-date-range";
 import {
   buildCrmPipelineSnapshot,
   evaluateCrmFunnel,
+  exclusiveCrmStageScope,
   type CrmAccountSource,
   type CrmOpportunityLinkSource,
   type CrmOpportunitySource,
@@ -332,18 +333,25 @@ export async function loadProcurementCrmOverview(params: URLSearchParams) {
   for (const source of commercialSources) {
     if (source.active) activeQuotedIds.add(source.id);
   }
+  const exclusiveActive = exclusiveCrmStageScope({
+    leads: activeLeadIds,
+    followed: activeFollowedIds,
+    opportunities: activeOpportunityStageIds,
+    quoted: activeQuotedIds,
+    projects: projectSources.map(source => source.id),
+  });
   const activeFunnel: ActiveFunnelSummary = {
-    leads: activeLeadIds.size,
-    followed: activeFollowedIds.size,
-    opportunities: activeOpportunityStageIds.size,
-    quoted: activeQuotedIds.size,
+    leads: exclusiveActive.leadIds.size,
+    followed: exclusiveActive.followedIds.size,
+    opportunities: exclusiveActive.opportunityIds.size,
+    quoted: exclusiveActive.quotedIds.size,
     projects: activeProjectRows.length,
   };
   const activeFunnelPreviews: FunnelPreviews = {
-    leads: funnelItemsIncludingLegacy(activeLeadIds),
-    followed: funnelItemsIncludingLegacy(activeFollowedIds, "有效线索 · 进行中"),
-    opportunities: funnelItemsIncludingLegacy(activeOpportunityStageIds, "商机 · 进行中"),
-    quoted: funnelItemsIncludingLegacy(activeQuotedIds, "项目报价 · 进行中"),
+    leads: funnelItemsIncludingLegacy(exclusiveActive.leadIds),
+    followed: funnelItemsIncludingLegacy(exclusiveActive.followedIds, "有效线索 · 进行中"),
+    opportunities: funnelItemsIncludingLegacy(exclusiveActive.opportunityIds, "商机 · 进行中"),
+    quoted: funnelItemsIncludingLegacy(exclusiveActive.quotedIds, "项目报价 · 进行中"),
     projects: activeProjectRows.map(row => projectPreviewByProjectId.get(String(row.id)))
       .filter((item): item is PipelinePreviewItem => Boolean(item)),
   };

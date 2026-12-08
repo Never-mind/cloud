@@ -529,6 +529,12 @@ async function main() {
     "opportunityId",
     "`opportunityId` VARCHAR(64) NULL COMMENT 'CRM opportunity id' AFTER `quotationNo`",
   );
+  await addColumnIfMissing(
+    "merge_po_customer_pos",
+    "prospectId",
+    "`prospectId` VARCHAR(64) NULL COMMENT 'CRM prospect id' AFTER `opportunityId`",
+  );
+  await execute("ALTER TABLE `merge_po_customer_pos` MODIFY COLUMN `customerId` VARCHAR(64) NULL COMMENT 'customer id; nullable before CRM conversion'");
   await addIndexIfMissing(
     "merge_po_customer_pos",
     "idx_po_customer_pos_opportunity",
@@ -557,6 +563,7 @@ async function main() {
   for (const [columnName, ddl] of [
     ["projectName", "`projectName` VARCHAR(255) NULL COMMENT 'project name' AFTER `quotationNo`"],
     ["opportunityId", "`opportunityId` VARCHAR(64) NULL COMMENT 'CRM opportunity id'"],
+    ["prospectId", "`prospectId` VARCHAR(64) NULL COMMENT 'CRM prospect id'"],
     ["exchangeRateUsd", "`exchangeRateUsd` DECIMAL(18, 8) NOT NULL DEFAULT 6.82"],
     ["exchangeRateMxn", "`exchangeRateMxn` DECIMAL(18, 8) NOT NULL DEFAULT 0.06"],
     ["capitalCostRate", "`capitalCostRate` DECIMAL(10, 6) NOT NULL DEFAULT 6"],
@@ -620,6 +627,16 @@ async function main() {
   ] as const) {
     await addColumnIfMissing("merge_po_settlement_invoices", columnName, ddl);
   }
+  await addColumnIfMissing(
+    "merge_po_settlement_sales",
+    "sourceInvoiceId",
+    "`sourceInvoiceId` CHAR(36) NULL COMMENT '来源收入发票ID；用于自动生成销售收入时幂等同步' AFTER `projectId`",
+  );
+  await addIndexIfMissing(
+    "merge_po_settlement_sales",
+    "uk_po_settlement_sales_source_invoice",
+    "UNIQUE KEY `uk_po_settlement_sales_source_invoice` (`sourceInvoiceId`)",
+  );
   await addColumnIfMissing(
     "merge_cloud_rows",
     "receivableDate",

@@ -3,7 +3,7 @@ import { type Row } from './db';
 import { currentPeriodMonth } from './exchange-rate-service';
 import { normalizeCurrencyCode, resolveExchangeRate } from './exchange-rate-service';
 import { feeQuery as query, feeExecute as execute, withInternalFeeTransaction } from './internal-service-fee-db';
-import { calculateJcTotals, contractMonth, jcCents, jcComponentId, parseJcMonth, projectJcMonths, type JcMonth } from './internal-service-fee-jc-workflow';
+import { calculateJcTotals, contractMonth, filterJcCandidatesForArchive, jcCents, jcComponentId, parseJcMonth, projectJcMonths, type JcMonth } from './internal-service-fee-jc-workflow';
 
 const COMPONENTS = 'merge_power_internalservicejccomponents';
 const MONTHS = 'merge_power_internalservicejcmonths';
@@ -364,12 +364,11 @@ export async function freezeJcMonth(month:string,countryCode:string,snapshotNo:s
     WHERE m.month=:month AND m.archived=0 ${countryCode?'AND c.countryCode=:countryCode':''}`,{month,countryCode,snapshotNo});
 }
 
-export async function assertJcReadyToArchive(countryCode:string) {
+export async function assertJcReadyToArchive(countryCode:string, affectedLedgerIds?: Set<string>) {
   if (!await jcSchemaAvailable()) return;
   const saved = await query<Row>(`SELECT id FROM ${COMPONENTS} ${countryCode?'WHERE countryCode=:countryCode':''}`,{countryCode});
   const ids = new Set(saved.map(row=>String(row.id)));
-  for (const candidate of await candidates()) {
-    if (countryCode && candidate.countryCode !== countryCode) continue;
+  for (const candidate of filterJcCandidatesForArchive(await candidates(), countryCode, affectedLedgerIds)) {
     if (!ids.has(candidate.id)) throw new Error(`JC ${candidate.adjustmentNo} 尚未核定，请先完成管理费 JC 初始化后再生成对账单`);
     if (!candidate.confirmedAt && candidate.approvedTotal != null) throw new Error(`JC ${candidate.adjustmentNo} 已退回，请重新确认管理费调整后再生成对账单`);
     const detail = await details(candidate);

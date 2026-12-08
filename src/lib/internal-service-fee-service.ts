@@ -3,7 +3,7 @@ import { feeExecute as execute, feeQuery as queryRows, withInternalFeeTransactio
 import { assertJcReadyToArchive, freezeJcMonth, hasJcEnrollment, jcSourceLedgerId, regenerateJcComponents } from "./internal-service-fee-jc-service";
 import { parseJcMonth } from "./internal-service-fee-jc-workflow";
 import { normalizeCurrencyCode, resolveExchangeRate } from "./exchange-rate-service";
-import { attachPartyCodes } from "./party-display";
+import { cachedInternalServiceFeeRead } from "./internal-service-fee-cache";
 import { DEFAULT_PAGE_SIZE, normalizePageSize } from "./pagination";
 import { appendTableFilterOptionConditions, appendTableInFilter, formatTableDateExpression, getTableFilterOptionsOrderBy, getTableSort, listSqlFilterOptions } from "./table-query";
 import {
@@ -37,15 +37,38 @@ function partyShortNameExpression(party: "supplier" | "undertakingUnit" | "custo
   return `(SELECT COALESCE(${names}, party.${config.codeColumn}) FROM ${config.table} party WHERE party.${config.idColumn} = ${idExpression} OR party.${config.codeColumn} = ${idExpression} LIMIT 1)`;
 }
 
+function partyCodeExpression(party: "supplier" | "undertakingUnit" | "customer", idExpression: string) {
+  const config = {
+    supplier: { table: "merge_common_suppliers", idColumn: "supplierId", codeColumn: "supplierCode" },
+    undertakingUnit: { table: "merge_common_undertaking_units", idColumn: "undertakingUnitId", codeColumn: "undertakingUnitCode" },
+    customer: { table: "merge_common_customers", idColumn: "customerId", codeColumn: "customerCode" },
+  }[party];
+  return `COALESCE((SELECT COALESCE(NULLIF(party.${config.codeColumn}, ''), ${idExpression}) FROM ${config.table} party WHERE party.${config.idColumn} = ${idExpression} OR party.${config.codeColumn} = ${idExpression} LIMIT 1), ${idExpression}, '')`;
+}
+
 function internalServicePartyNameExpressions(ids: { supplierId: string; undertakingUnitId: string; customerId: string }) {
   return {
-    supplierName: partyShortNameExpression("supplier", ids.supplierId),
-    undertakingUnitName: partyShortNameExpression("undertakingUnit", ids.undertakingUnitId),
-    customerName: partyShortNameExpression("customer", ids.customerId),
+    supplierName: `COALESCE(${partyShortNameExpression("supplier", ids.supplierId)}, ${ids.supplierId}, '')`,
+    undertakingUnitName: `COALESCE(${partyShortNameExpression("undertakingUnit", ids.undertakingUnitId)}, ${ids.undertakingUnitId}, '')`,
+    customerName: `COALESCE(${partyShortNameExpression("customer", ids.customerId)}, ${ids.customerId}, '')`,
   };
 }
 
-const AVAILABLE_REVENUE_EXCLUDING_TAX = "ROUND(COALESCE(monthly.revenueIncludingTax, 0) / (1 + COALESCE(country.vatRate, billing.vatRate, 0)), 2)";
+function internalServicePartyDisplayExpressions(ids: { supplierId: string; undertakingUnitId: string; customerId: string }) {
+  return {
+    supplierCode: partyCodeExpression("supplier", ids.supplierId),
+    undertakingUnitCode: partyCodeExpression("undertakingUnit", ids.undertakingUnitId),
+    customerCode: partyCodeExpression("customer", ids.customerId),
+    ...internalServicePartyNameExpressions(ids),
+  };
+}
+
+const AVAILABLE_REVENUE_INCLUDING_TAX = `(
+  SELECT COALESCE(SUM(monthly.monthlyTotalAmount), 0)
+  FROM monthlybillingwriteoffs monthly
+  WHERE monthly.ledgerId = billing.ledgerId
+)`;
+const AVAILABLE_REVENUE_EXCLUDING_TAX = `ROUND(COALESCE(${AVAILABLE_REVENUE_INCLUDING_TAX}, 0) / (1 + COALESCE(country.vatRate, billing.vatRate, 0)), 2)`;
 const AVAILABLE_PROCUREMENT_CURRENCY = "UPPER(COALESCE(NULLIF(purchaseItem.currency, ''), billing.contractCurrency))";
 const AVAILABLE_PROCUREMENT_TO_CONTRACT_RATE = `(
   CASE
@@ -86,12 +109,14 @@ const AVAILABLE_PARTY_IDS = {
 };
 
 export async function getInternalServiceInitializationSummary() {
-  const [summary] = await queryRows<{totalLedgers:number;initializedLedgers:number;pendingLedgers:number;monthlyRows:number}>(`
-    SELECT COUNT(*) AS totalLedgers,COALESCE(SUM(i.ledgerId IS NOT NULL),0) AS initializedLedgers,
-      COALESCE(SUM(i.ledgerId IS NULL),0) AS pendingLedgers,
-      (SELECT COUNT(*) FROM monthlyinternalservicefees) AS monthlyRows
-    FROM billinginstanceledgers b LEFT JOIN internalserviceledgers i ON i.ledgerId=b.ledgerId`);
-  return Object.fromEntries(Object.entries(summary).map(([key,value])=>[key,Number(value)]));
+  return cachedInternalServiceFeeRead("summary:initialization", 60_000, async () => {
+    const [summary] = await queryRows<{totalLedgers:number;initializedLedgers:number;pendingLedgers:number;monthlyRows:number}>(`
+      SELECT COUNT(*) AS totalLedgers,COALESCE(SUM(i.ledgerId IS NOT NULL),0) AS initializedLedgers,
+        COALESCE(SUM(i.ledgerId IS NULL),0) AS pendingLedgers,
+        (SELECT COUNT(*) FROM monthlyinternalservicefees) AS monthlyRows
+      FROM billinginstanceledgers b LEFT JOIN internalserviceledgers i ON i.ledgerId=b.ledgerId`);
+    return Object.fromEntries(Object.entries(summary).map(([key,value])=>[key,Number(value)]));
+  });
 }
 
 export async function syncInternalServiceLedgers(ledgerIds?: string[]) {
@@ -147,36 +172,42 @@ export async function listAvailableInternalServiceLedgers(searchParams: URLSearc
       LEFT JOIN purchaseorderitems purchaseItem ON purchaseItem.id = billing.purchaseOrderItemId
       LEFT JOIN requestitems requestItem ON requestItem.id = purchaseItem.requestItemId
       LEFT JOIN requestitems requestByBusinessKey ON requestByBusinessKey.requestNo = billing.requestNo AND requestByBusinessKey.deviceCode = billing.deviceCode
-      LEFT JOIN (
-        SELECT ledgerId, SUM(COALESCE(monthlyTotalAmount, 0)) AS revenueIncludingTax
-        FROM monthlybillingwriteoffs GROUP BY ledgerId
-      ) monthly ON monthly.ledgerId = billing.ledgerId
       ${where}
   `;
-  const [{ total: totalValue }] = await queryRows<{ total: number }>(`SELECT COUNT(*) AS total ${sourceFrom}`, params);
-  const total = Number(totalValue ?? 0);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const page = Math.min(requestedPage, totalPages);
-  const rows = await queryRows<Row>(
+  const party = internalServicePartyDisplayExpressions(AVAILABLE_PARTY_IDS);
+  const selectRows = (rowsPage: number) => queryRows<Row>(
     `
       SELECT billing.ledgerId, billing.countryCode, billing.batchName, billing.requestNo, billing.poNo,
         billing.deviceCode, billing.modelCode, billing.nameEn,
         COALESCE(NULLIF(billing.supplierId, ''), requestItem.supplierId, requestByBusinessKey.supplierId) AS supplierId,
         COALESCE(NULLIF(billing.undertakingUnitId, ''), requestItem.undertakingUnitId, requestByBusinessKey.undertakingUnitId) AS undertakingUnitId,
         COALESCE(NULLIF(billing.customerId, ''), requestItem.customerId, requestByBusinessKey.customerId) AS customerId,
+        ${party.supplierCode} AS supplierCode, ${party.supplierName} AS supplierName,
+        ${party.undertakingUnitCode} AS undertakingUnitCode, ${party.undertakingUnitName} AS undertakingUnitName,
+        ${party.customerCode} AS customerCode, ${party.customerName} AS customerName,
         billing.quantity, billing.contractCurrency AS currency,
         COALESCE(purchaseItem.taxExcludedUnitPrice, billing.taxExcludedUnitPrice, 0) AS taxExcludedUnitPrice,
-        COALESCE(purchaseItem.taxSurcharge, billing.taxSurcharge, 0) AS taxSurcharge, COALESCE(country.vatRate, billing.vatRate, 0) AS vatRate, billing.startMonth, monthly.revenueIncludingTax,
-        ROUND(COALESCE(monthly.revenueIncludingTax, 0) / (1 + COALESCE(country.vatRate, billing.vatRate, 0)), 2) AS revenueExcludingTax,
+        COALESCE(purchaseItem.taxSurcharge, billing.taxSurcharge, 0) AS taxSurcharge, COALESCE(country.vatRate, billing.vatRate, 0) AS vatRate, billing.startMonth,
+        ${AVAILABLE_REVENUE_INCLUDING_TAX} AS revenueIncludingTax,
+        ${AVAILABLE_REVENUE_EXCLUDING_TAX} AS revenueExcludingTax,
         ROUND(COALESCE(billing.quantity, 0) * (COALESCE(purchaseItem.taxExcludedUnitPrice, billing.taxExcludedUnitPrice, 0) + COALESCE(purchaseItem.taxSurcharge, billing.taxSurcharge, 0)), 2) AS procurementCost,
-        ROUND(COALESCE(monthly.revenueIncludingTax, 0) / (1 + COALESCE(country.vatRate, billing.vatRate, 0)) - COALESCE(billing.quantity, 0) * (COALESCE(purchaseItem.taxExcludedUnitPrice, billing.taxExcludedUnitPrice, 0) + COALESCE(purchaseItem.taxSurcharge, billing.taxSurcharge, 0)), 2) AS expectedInternalServiceFee
+        ROUND(${AVAILABLE_REVENUE_EXCLUDING_TAX} - COALESCE(billing.quantity, 0) * (COALESCE(purchaseItem.taxExcludedUnitPrice, billing.taxExcludedUnitPrice, 0) + COALESCE(purchaseItem.taxSurcharge, billing.taxSurcharge, 0)), 2) AS expectedInternalServiceFee
       ${sourceFrom}
       ${requestedSort || "ORDER BY billing.createdAt DESC"}
       LIMIT :limit OFFSET :offset
     `,
-    { ...params, limit: pageSize, offset: (page - 1) * pageSize },
+    { ...params, limit: pageSize, offset: (rowsPage - 1) * pageSize },
   );
-  return { rows: await attachPartyCodes(rows), total, page, pageSize, totalPages };
+  const [countRows, initialRows] = await Promise.all([
+    queryRows<{ total: number }>(`SELECT COUNT(*) AS total ${sourceFrom}`, params),
+    selectRows(requestedPage),
+  ]);
+  const [{ total: totalValue }] = countRows;
+  const total = Number(totalValue ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, totalPages);
+  const rows = page === requestedPage ? initialRows : await selectRows(page);
+  return { rows, total, page, pageSize, totalPages };
 }
 
 export async function listAvailableInternalServiceFilterOptions(searchParams: URLSearchParams) {
@@ -187,21 +218,19 @@ export async function listAvailableInternalServiceFilterOptions(searchParams: UR
     expectedInternalServiceFee: `${AVAILABLE_REVENUE_EXCLUDING_TAX} - ${AVAILABLE_PROCUREMENT_COST}`,
     ...internalServicePartyNameExpressions(AVAILABLE_PARTY_IDS),
   };
-  return listSqlFilterOptions({
-    expressions,
-    searchParams,
-    from: `billinginstanceledgers billing
-      LEFT JOIN internalserviceledgers internal ON internal.ledgerId = billing.ledgerId
-      LEFT JOIN countries country ON country.code = billing.countryCode
-      LEFT JOIN purchaseorderitems purchaseItem ON purchaseItem.id = billing.purchaseOrderItemId
-      LEFT JOIN requestitems requestItem ON requestItem.id = purchaseItem.requestItemId
-      LEFT JOIN requestitems requestByBusinessKey ON requestByBusinessKey.requestNo = billing.requestNo AND requestByBusinessKey.deviceCode = billing.deviceCode
-      LEFT JOIN (
-        SELECT ledgerId, SUM(COALESCE(monthlyTotalAmount, 0)) AS revenueIncludingTax
-        FROM monthlybillingwriteoffs GROUP BY ledgerId
-      ) monthly ON monthly.ledgerId = billing.ledgerId`,
-    conditions: ["internal.ledgerId IS NULL"],
-  });
+  return cachedInternalServiceFeeRead(`options:available:${searchParams.toString()}`, 300_000, () =>
+    listSqlFilterOptions({
+      expressions,
+      searchParams,
+      from: `billinginstanceledgers billing
+        LEFT JOIN internalserviceledgers internal ON internal.ledgerId = billing.ledgerId
+        LEFT JOIN countries country ON country.code = billing.countryCode
+        LEFT JOIN purchaseorderitems purchaseItem ON purchaseItem.id = billing.purchaseOrderItemId
+        LEFT JOIN requestitems requestItem ON requestItem.id = purchaseItem.requestItemId
+        LEFT JOIN requestitems requestByBusinessKey ON requestByBusinessKey.requestNo = billing.requestNo AND requestByBusinessKey.deviceCode = billing.deviceCode`,
+      conditions: ["internal.ledgerId IS NULL"],
+    }),
+  );
 }
 
 export async function listInternalServiceAdjustments(searchParams: URLSearchParams) {
@@ -221,14 +250,15 @@ export async function listInternalServiceAdjustments(searchParams: URLSearchPara
   };
   for (const [field, expression] of Object.entries(filterExpressions)) appendTableInFilter(conditions, params, expression, field, searchParams, "internalAdjustment");
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-  const [{ total: totalValue }] = await queryRows<{ total: number }>(`SELECT COUNT(*) AS total FROM internalservicefeeadjustments ${where}`, params);
-  const total = Number(totalValue ?? 0);
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const page = Math.min(requestedPage, totalPages);
-  const rows = await queryRows<Row>(
+  const party = internalServicePartyDisplayExpressions({ supplierId: "supplierId", undertakingUnitId: "undertakingUnitId", customerId: "customerId" });
+  const selectRows = (rowsPage: number) => queryRows<Row>(
     `
       SELECT adjustmentNo, ledgerId, countryCode, batchName, requestNo, poNo, deviceCode,
-        supplierId, undertakingUnitId, customerId, DATE_FORMAT(startMonth, '%Y-%m-%d') AS startMonth,
+        supplierId, undertakingUnitId, customerId,
+        ${party.supplierCode} AS supplierCode, ${party.supplierName} AS supplierName,
+        ${party.undertakingUnitCode} AS undertakingUnitCode, ${party.undertakingUnitName} AS undertakingUnitName,
+        ${party.customerCode} AS customerCode, ${party.customerName} AS customerName,
+        DATE_FORMAT(startMonth, '%Y-%m-%d') AS startMonth,
         DATE_FORMAT(endMonth, '%Y-%m-%d') AS endMonth, monthlyAmount, reason, status,
         DATE_FORMAT(confirmedAt, '%Y-%m-%d') AS confirmedAt,
         DATE_FORMAT(createdAt, '%Y-%m-%d') AS createdAt,
@@ -238,9 +268,18 @@ export async function listInternalServiceAdjustments(searchParams: URLSearchPara
       ${getTableSort(searchParams, filterExpressions) || "ORDER BY confirmedAt DESC, adjustmentNo DESC"}
       LIMIT :limit OFFSET :offset
     `,
-    { ...params, limit: pageSize, offset: (page - 1) * pageSize },
+    { ...params, limit: pageSize, offset: (rowsPage - 1) * pageSize },
   );
-  return { rows: await attachPartyCodes(rows), total, page, pageSize, totalPages };
+  const [countRows, initialRows] = await Promise.all([
+    queryRows<{ total: number }>(`SELECT COUNT(*) AS total FROM internalservicefeeadjustments ${where}`, params),
+    selectRows(requestedPage),
+  ]);
+  const [{ total: totalValue }] = countRows;
+  const total = Number(totalValue ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, totalPages);
+  const rows = page === requestedPage ? initialRows : await selectRows(page);
+  return { rows, total, page, pageSize, totalPages };
 }
 
 export async function listInternalServiceAdjustmentFilterOptions(searchParams: URLSearchParams) {
@@ -249,7 +288,9 @@ export async function listInternalServiceAdjustmentFilterOptions(searchParams: U
     startMonth: formatTableDateExpression("startMonth"), endMonth: formatTableDateExpression("endMonth"), monthlyAmount: "monthlyAmount", reason: "reason", status: "status", confirmedAt: formatTableDateExpression("confirmedAt"), createdAt: formatTableDateExpression("createdAt"), updatedAt: formatTableDateExpression("updatedAt"),
     ...internalServicePartyNameExpressions({ supplierId: "supplierId", undertakingUnitId: "undertakingUnitId", customerId: "customerId" }),
   };
-  return listSqlFilterOptions({ from: "internalservicefeeadjustments", expressions, searchParams });
+  return cachedInternalServiceFeeRead(`options:adjustments:${searchParams.toString()}`, 300_000, () =>
+    listSqlFilterOptions({ from: "internalservicefeeadjustments", expressions, searchParams }),
+  );
 }
 
 export async function listInternalServiceSnapshots(searchParams: URLSearchParams) {
@@ -299,17 +340,21 @@ export async function listInternalServiceSnapshots(searchParams: URLSearchParams
   const itemTotal = Number(itemTotalValue ?? 0);
   const itemTotalPages = Math.max(1, Math.ceil(itemTotal / itemPageSize));
   const itemPage = Math.min(requestedItemPage, itemTotalPages);
+  const itemParty = internalServicePartyDisplayExpressions({ supplierId: "supplierId", undertakingUnitId: "undertakingUnitId", customerId: "customerId" });
   const items = snapshotNo ? await queryRows<Row>(
     `SELECT id, snapshotNo, monthlyFeeId, ledgerId,
        DATE_FORMAT(writeOffMonth, '%Y-%m-%d') AS writeOffMonth,
        countryCode, batchName, requestNo, poNo, deviceCode, supplierId, undertakingUnitId, customerId,
+       ${itemParty.supplierCode} AS supplierCode, ${itemParty.supplierName} AS supplierName,
+       ${itemParty.undertakingUnitCode} AS undertakingUnitCode, ${itemParty.undertakingUnitName} AS undertakingUnitName,
+       ${itemParty.customerCode} AS customerCode, ${itemParty.customerName} AS customerName,
        currency, internalServiceFeeAmount, reportingCurrency, exchangeRate, internalServiceFeeReportingAmount, sourceType, adjustmentNo,
        DATE_FORMAT(createdAt, '%Y-%m-%d') AS createdAt,
        DATE_FORMAT(updatedAt, '%Y-%m-%d') AS updatedAt
        FROM internalservicefeesnapshotitems ${itemWhere} ${getTableSort(searchParams, itemExpressions) || "ORDER BY id"} LIMIT :limit OFFSET :offset`,
     { ...itemParams, limit: itemPageSize, offset: (itemPage - 1) * itemPageSize },
   ) : [];
-  return { snapshots, items: await attachPartyCodes(items), total, page, pageSize, totalPages, itemTotal, itemPage, itemPageSize, itemTotalPages };
+  return { snapshots, items, total, page, pageSize, totalPages, itemTotal, itemPage, itemPageSize, itemTotalPages };
 }
 
 export async function listInternalServiceSnapshotFilterOptions(searchParams: URLSearchParams) {
@@ -323,14 +368,18 @@ export async function listInternalServiceSnapshotFilterOptions(searchParams: URL
       ...internalServicePartyNameExpressions({ supplierId: "supplierId", undertakingUnitId: "undertakingUnitId", customerId: "customerId" }),
     };
     const snapshotNo = searchParams.get("snapshotNo")?.trim() ?? "";
-    return listSqlFilterOptions({ from: "internalservicefeesnapshotitems", expressions, searchParams, queryPrefix: "itemFilter", conditions: snapshotNo ? ["snapshotNo = :snapshotNo"] : ["1 = 0"], params: snapshotNo ? { snapshotNo } : {} });
+    return cachedInternalServiceFeeRead(`options:snapshot-items:${searchParams.toString()}`, 300_000, () =>
+      listSqlFilterOptions({ from: "internalservicefeesnapshotitems", expressions, searchParams, queryPrefix: "itemFilter", conditions: snapshotNo ? ["snapshotNo = :snapshotNo"] : ["1 = 0"], params: snapshotNo ? { snapshotNo } : {} }),
+    );
   }
   const expressions: Record<string, string> = {
     snapshotNo: "snapshotNo", archiveMonth: "archiveMonth", countryCode: "countryCode", itemCount: "itemCount",
     totalAmount: "totalAmount", reportingCurrency: "reportingCurrency", totalReportingAmount: "totalReportingAmount",
     confirmedAt: "confirmedAt", createdAt: "createdAt", updatedAt: "updatedAt",
   };
-  return listSqlFilterOptions({ from: "internalservicefeesnapshots", expressions, searchParams });
+  return cachedInternalServiceFeeRead(`options:snapshots:${searchParams.toString()}`, 300_000, () =>
+    listSqlFilterOptions({ from: "internalservicefeesnapshots", expressions, searchParams }),
+  );
 }
 
 export async function regenerateInternalServiceLedger(ledgerId: string) {
@@ -417,27 +466,32 @@ async function regenerateInternalServiceLedgerLocked(ledgerId: string) {
     { ...ledger, ...result },
   );
 
-  for (const row of result.rows) {
+  const monthlyFields = [
+    "id", "ledgerId", "writeOffMonth", "monthIndex", "countryCode", "batchName", "requestNo", "poNo",
+    "deviceCode", "modelCode", "nameEn", "supplierId", "undertakingUnitId", "customerId", "quantity", "currency",
+    "internalServiceFeeAmount", "reportingCurrency", "exchangeRate", "internalServiceFeeReportingAmount",
+    "sourceType", "adjustmentNo", "archived",
+  ];
+  const monthlyParams: Row = {};
+  const monthlyValues = result.rows.map((row, rowIndex) =>
+    `(${monthlyFields.map((field) => {
+      const parameter = `r${rowIndex}_${field}`;
+      monthlyParams[parameter] = (row as Row)[field];
+      return `:${parameter}`;
+    }).join(",")})`,
+  ).join(",");
+  if (monthlyValues) {
     await execute(
-      `
-        INSERT INTO monthlyinternalservicefees
-          (id, ledgerId, writeOffMonth, monthIndex, countryCode, batchName, requestNo, poNo,
-           deviceCode, modelCode, nameEn, supplierId, undertakingUnitId, customerId, quantity, currency,
-           internalServiceFeeAmount, reportingCurrency, exchangeRate, internalServiceFeeReportingAmount,
-           sourceType, adjustmentNo, archived)
-        VALUES
-          (:id, :ledgerId, :writeOffMonth, :monthIndex, :countryCode, :batchName, :requestNo, :poNo,
-           :deviceCode, :modelCode, :nameEn, :supplierId, :undertakingUnitId, :customerId, :quantity, :currency,
-           :internalServiceFeeAmount, :reportingCurrency, :exchangeRate, :internalServiceFeeReportingAmount,
-           :sourceType, :adjustmentNo, :archived)
-        ON DUPLICATE KEY UPDATE
-          internalServiceFeeAmount = VALUES(internalServiceFeeAmount), sourceType = VALUES(sourceType),
-          reportingCurrency = VALUES(reportingCurrency), exchangeRate = VALUES(exchangeRate),
-          internalServiceFeeReportingAmount = VALUES(internalServiceFeeReportingAmount),
-          adjustmentNo = VALUES(adjustmentNo), supplierId = VALUES(supplierId), undertakingUnitId = VALUES(undertakingUnitId), customerId = VALUES(customerId),
-          archived = VALUES(archived)
-      `,
-      row,
+      `INSERT INTO monthlyinternalservicefees
+        (${monthlyFields.join(",")})
+       VALUES ${monthlyValues}
+       ON DUPLICATE KEY UPDATE
+        internalServiceFeeAmount=VALUES(internalServiceFeeAmount),sourceType=VALUES(sourceType),
+        reportingCurrency=VALUES(reportingCurrency),exchangeRate=VALUES(exchangeRate),
+        internalServiceFeeReportingAmount=VALUES(internalServiceFeeReportingAmount),
+        adjustmentNo=VALUES(adjustmentNo),supplierId=VALUES(supplierId),
+        undertakingUnitId=VALUES(undertakingUnitId),customerId=VALUES(customerId),archived=VALUES(archived)`,
+      monthlyParams,
     );
   }
   if (separatedJc) await regenerateJcComponents(ledgerId, ledger);
@@ -473,26 +527,19 @@ export async function listInternalServiceFees(searchParams: URLSearchParams) {
   if (startMonth) { where.push("fee.writeOffMonth >= :startMonth"); params.startMonth = firstDayOfMonth(startMonth); }
   if (endMonth) { where.push("fee.writeOffMonth <= :endMonth"); params.endMonth = firstDayOfMonth(endMonth); }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
-  const [{ total, totalAmount }] = await queryRows<{ total: number; totalAmount: number }>(
-    `
-      SELECT COUNT(*) AS total, COALESCE(SUM(fee.internalServiceFeeReportingAmount), 0) AS totalAmount
-      FROM monthlyinternalservicefees AS fee
-      ${whereSql}
-    `,
-    params,
-  );
-  const normalizedTotal = Number(total ?? 0);
-  const totalPages = Math.max(1, Math.ceil(normalizedTotal / pageSize));
-  const page = exportAll ? 1 : Math.min(requestedPage, totalPages);
-  if (!exportAll) {
-    params.limit = pageSize;
-    params.offset = (page - 1) * pageSize;
-  }
-  const rows = await queryRows<Row>(
+  const party = internalServicePartyDisplayExpressions({
+    supplierId: "fee.supplierId",
+    undertakingUnitId: "fee.undertakingUnitId",
+    customerId: "fee.customerId",
+  });
+  const selectRows = (rowsPage: number) => queryRows<Row>(
     `
       SELECT fee.id, fee.ledgerId, DATE_FORMAT(fee.writeOffMonth, '%Y-%m-%d') AS writeOffMonth,
         fee.monthIndex, fee.countryCode, fee.batchName, fee.requestNo, fee.poNo, fee.deviceCode,
         fee.modelCode, fee.nameEn, fee.supplierId, fee.undertakingUnitId, fee.customerId,
+        ${party.supplierCode} AS supplierCode, ${party.supplierName} AS supplierName,
+        ${party.undertakingUnitCode} AS undertakingUnitCode, ${party.undertakingUnitName} AS undertakingUnitName,
+        ${party.customerCode} AS customerCode, ${party.customerName} AS customerName,
         fee.quantity, fee.currency, fee.internalServiceFeeAmount, fee.reportingCurrency, fee.exchangeRate,
         fee.internalServiceFeeReportingAmount, fee.sourceType, fee.adjustmentNo,
         fee.archived, fee.archiveSnapshotNo, DATE_FORMAT(fee.archivedAt, '%Y-%m-%d') AS archivedAt,
@@ -503,16 +550,132 @@ export async function listInternalServiceFees(searchParams: URLSearchParams) {
       ${getTableSort(searchParams, filterExpressions) || "ORDER BY fee.writeOffMonth DESC, fee.ledgerId"}
       ${exportAll ? "" : "LIMIT :limit OFFSET :offset"}
     `,
-    params,
+    exportAll ? { ...params } : { ...params, limit: pageSize, offset: (requestedPage - 1) * pageSize },
   );
+  const [summaryRows, initialRows] = await Promise.all([
+    queryRows<{ total: number; totalAmount: number }>(
+      `
+        SELECT COUNT(*) AS total, COALESCE(SUM(fee.internalServiceFeeReportingAmount), 0) AS totalAmount
+        FROM monthlyinternalservicefees AS fee
+        ${whereSql}
+      `,
+      params,
+    ),
+    selectRows(requestedPage),
+  ]);
+  const [{ total, totalAmount }] = summaryRows;
+  const normalizedTotal = Number(total ?? 0);
+  const totalPages = Math.max(1, Math.ceil(normalizedTotal / pageSize));
+  const page = exportAll ? 1 : Math.min(requestedPage, totalPages);
+  const rows = exportAll || page === requestedPage ? initialRows : await selectRows(page);
   return {
-    rows: await attachPartyCodes(rows),
+    rows,
     total: normalizedTotal,
     totalAmount: Number(totalAmount ?? 0),
     page,
     pageSize,
     totalPages,
   };
+}
+
+/**
+ * 一条来源记录一行的成本/合同价/管理费汇总视图。
+ * 普通实例、备件、JC 分开列示，但使用同一组金额字段，便于横向比较。
+ */
+export async function listInternalServiceFeeSummary(searchParams: URLSearchParams) {
+  const requestedPage = Math.max(1, Math.floor(Number(searchParams.get("page") ?? 1) || 1));
+  const pageSize = normalizePageSize(Number(searchParams.get("pageSize") ?? DEFAULT_PAGE_SIZE));
+  const keyword = searchParams.get("keyword")?.trim() ?? "";
+  const countryCode = searchParams.get("countryCode")?.trim() ?? "";
+  const summaryType = searchParams.get("summaryType")?.trim() ?? "";
+  const conditions: string[] = [];
+  const params: Row = {};
+  if (keyword) {
+    conditions.push("(s.batchName LIKE :keyword OR s.deviceCode LIKE :keyword OR s.modelCode LIKE :keyword OR s.nameEn LIKE :keyword OR s.requestNo LIKE :keyword OR s.poNo LIKE :keyword)");
+    params.keyword = `%${keyword}%`;
+  }
+  if (countryCode) {
+    conditions.push("s.countryCode=:countryCode");
+    params.countryCode = countryCode;
+  }
+  if (summaryType) {
+    conditions.push("s.summaryType=:summaryType");
+    params.summaryType = summaryType;
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  const baseSql = `
+    SELECT
+      l.ledgerId,
+      CASE WHEN l.ledgerType='spare' THEN 'spare' ELSE 'instance' END AS summaryType,
+      l.countryCode,l.batchName,l.requestNo,l.poNo,l.deviceCode,l.modelCode,l.nameEn,l.quantity,
+      l.contractRevenueIncludingTax AS contractIncludingTaxOriginal,
+      l.contractRevenueExcludingTax AS contractExcludingTaxOriginal,
+      l.procurementCost AS procurementCostOriginal,
+      l.internalServiceFeeTotal AS managementFeeOriginal,
+      COALESCE(NULLIF(l.currency,''),NULLIF(l.reportingCurrency,''),'USD') AS contractCurrency,
+      l.procurementCurrency,
+      COALESCE(l.reportingCurrency,l.currency,'USD') AS reportingCurrency,
+      COALESCE(l.exchangeRate,1) AS exchangeRate,
+      ROUND(l.procurementCost / NULLIF(COALESCE(l.exchangeRate,1),0),2) AS procurementCostReporting,
+      ROUND(l.contractRevenueExcludingTax / NULLIF(COALESCE(l.exchangeRate,1),0),2) AS contractExcludingTaxReporting,
+      l.status
+    FROM internalserviceledgers l
+    WHERE COALESCE(l.ledgerType,'instance')<>'history_adjustment'
+    UNION ALL
+    SELECT
+      c.id AS ledgerId,
+      'jc' AS summaryType,
+      c.countryCode,CONCAT(c.batchName,'JC') AS batchName,source.requestNo,source.poNo,c.deviceCode,
+      source.modelCode,source.nameEn,source.quantity,
+      source.contractRevenueIncludingTax,
+      source.contractRevenueExcludingTax,
+      source.procurementCost,
+      COALESCE(c.approvedTotal,c.ruleTotal) AS managementFeeOriginal,
+      source.currency AS contractCurrency,
+      source.procurementCurrency,
+      COALESCE(c.reportingCurrency,source.reportingCurrency,source.currency,'USD') AS reportingCurrency,
+      COALESCE(NULLIF(c.exchangeRate,0),source.exchangeRate,1) AS exchangeRate,
+      ROUND(source.procurementCost / NULLIF(COALESCE(c.exchangeRate,source.exchangeRate,1),0),2) AS procurementCostReporting,
+      ROUND(source.contractRevenueExcludingTax / NULLIF(COALESCE(c.exchangeRate,source.exchangeRate,1),0),2) AS contractExcludingTaxReporting,
+      CASE
+        WHEN c.confirmedAt IS NOT NULL THEN '已确认'
+        WHEN c.approvedTotal IS NOT NULL THEN '已退回'
+        ELSE '待核定'
+      END AS status
+    FROM merge_power_internalservicejccomponents c
+    INNER JOIN internalserviceledgers source ON source.ledgerId=c.ledgerId
+  `;
+  const statsSql = `
+    SELECT ledgerId,
+           ROUND(SUM(internalServiceFeeReportingAmount),2) AS managementFeeReporting,
+           ROUND(AVG(CASE WHEN monthIndex<=24 THEN internalServiceFeeReportingAmount END),2) AS first24MonthlyReporting,
+           ROUND(AVG(CASE WHEN monthIndex>24 THEN internalServiceFeeReportingAmount END),2) AS next36MonthlyReporting,
+           COUNT(*) AS monthCount,
+           SUM(CASE WHEN archived=1 THEN 1 ELSE 0 END) AS archivedMonths,
+           MAX(CASE WHEN archived=1 THEN 1 ELSE 0 END) AS hasArchived
+      FROM monthlyinternalservicefees
+     GROUP BY ledgerId
+  `;
+  const [countRows] = await Promise.all([
+    queryRows<{ total: number }>(`SELECT COUNT(*) AS total FROM (${baseSql}) s ${where}`, params),
+  ]);
+  const total = Number(countRows[0]?.total ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, totalPages);
+  const rows = await queryRows<Row>(`
+    SELECT s.*,COALESCE(m.managementFeeReporting,0) AS managementFeeReporting,
+           COALESCE(m.first24MonthlyReporting,0) AS first24MonthlyReporting,
+           COALESCE(m.next36MonthlyReporting,0) AS next36MonthlyReporting,
+           COALESCE(m.monthCount,0) AS monthCount,
+           COALESCE(m.archivedMonths,0) AS archivedMonths,
+           COALESCE(m.hasArchived,0) AS hasArchived
+      FROM (${baseSql}) s
+      LEFT JOIN (${statsSql}) m ON m.ledgerId=s.ledgerId
+      ${where}
+     ORDER BY s.countryCode,s.batchName,s.deviceCode,s.summaryType
+     LIMIT :limit OFFSET :offset
+  `, { ...params, limit: pageSize, offset: (page - 1) * pageSize });
+  return { rows, total, page, pageSize, totalPages };
 }
 
 export async function listInternalServiceFeeFilterOptions(searchParams: URLSearchParams) {
@@ -531,7 +694,9 @@ export async function listInternalServiceFeeFilterOptions(searchParams: URLSearc
   const where = [`${expression} IS NOT NULL`, `TRIM(CAST(${expression} AS CHAR)) <> ''`];
   if (keyword) { where.push(`${expression} LIKE :optionKeyword`); params.optionKeyword = `%${keyword}%`; }
   appendTableFilterOptionConditions(where, params, expressions, searchParams, field);
-  const rows = await queryRows<{ value: string; count: number }>(`SELECT ${expression} AS value, COUNT(*) AS count FROM monthlyinternalservicefees WHERE ${where.join(" AND ")} GROUP BY ${expression} ORDER BY ${getTableFilterOptionsOrderBy(field, expression)} LIMIT 500`, params);
+  const rows = await cachedInternalServiceFeeRead(`options:fees:${searchParams.toString()}`, 300_000, () =>
+    queryRows<{ value: string; count: number }>(`SELECT ${expression} AS value, COUNT(*) AS count FROM monthlyinternalservicefees WHERE ${where.join(" AND ")} GROUP BY ${expression} ORDER BY ${getTableFilterOptionsOrderBy(field, expression)} LIMIT 500`, params),
+  );
   return { options: rows.map((row) => ({ value: String(row.value ?? ""), count: Number(row.count ?? 0) })) };
 }
 
@@ -632,26 +797,91 @@ async function deleteInternalServiceAdjustmentLocked(adjustmentNo: string) {
   return { adjustmentNo, ledgerId };
 }
 
-export async function archiveInternalServiceFees(input: { countryCode?: string; archiveMonth: string }) {
-  return withInternalFeeTransaction(() => archiveInternalServiceFeesLocked(input));
-}
+export type InternalServiceArchiveRateRequirement = {
+  key: string;
+  countryCode: string;
+  sourceCurrency: string;
+  targetCurrency: string;
+  procurementCurrency: string;
+  startMonth: string;
+  ledgerCount: number;
+  rowCount: number;
+};
 
-async function archiveInternalServiceFeesLocked(input: { countryCode?: string; archiveMonth: string }) {
+export type InternalServiceArchiveRateInput = {
+  countryCode: string;
+  sourceCurrency: string;
+  targetCurrency: string;
+  procurementCurrency: string;
+  startMonth: string;
+  rate: unknown;
+};
+
+export async function getInternalServiceArchivePreview(input: { countryCode?: string; archiveMonth: string }) {
   const archiveMonth = firstDayOfMonth(input.archiveMonth);
   if (!archiveMonth) throw new Error("对账月份不正确");
   const countryCode = input.countryCode?.trim() ?? "";
-  await assertJcReadyToArchive(countryCode);
+  const [{ itemCount }] = await queryRows<Row>(`
+    SELECT COUNT(*) AS itemCount
+    FROM monthlyinternalservicefees
+    WHERE writeOffMonth=:archiveMonth ${countryCode ? "AND countryCode=:countryCode" : ""} AND archived=0
+  `, { archiveMonth, countryCode });
+  const requirements = await listArchiveRateRequirements({ countryCode, archiveMonth });
+  return { archiveMonth, countryCode, itemCount: Number(itemCount ?? 0), requirements };
+}
+
+export async function archiveInternalServiceFees(input: {
+  countryCode?: string;
+  archiveMonth: string;
+  exchangeRates?: InternalServiceArchiveRateInput[];
+}) {
+  return withInternalFeeTransaction(async () => {
+    const selectedCountry = input.countryCode?.trim().toUpperCase() ?? "";
+    const countries = selectedCountry ? [selectedCountry] : ["BR", "CL", "MX"];
+    const snapshots = [];
+    for (const countryCode of countries) {
+      snapshots.push(await archiveInternalServiceFeesLocked({
+        ...input,
+        countryCode,
+        exchangeRates: input.exchangeRates?.filter((rate) => String(rate.countryCode ?? "").trim().toUpperCase() === countryCode),
+      }));
+    }
+    return {
+      snapshots,
+      snapshotNo: snapshots.map((snapshot) => snapshot.snapshotNo).join(","),
+      itemCount: snapshots.reduce((total, snapshot) => total + snapshot.itemCount, 0),
+    };
+  });
+}
+
+async function archiveInternalServiceFeesLocked(input: {
+  countryCode?: string;
+  archiveMonth: string;
+  exchangeRates?: InternalServiceArchiveRateInput[];
+}) {
+  const archiveMonth = firstDayOfMonth(input.archiveMonth);
+  if (!archiveMonth) throw new Error("对账月份不正确");
+  const countryCode = input.countryCode?.trim().toUpperCase() ?? "";
+  if (!countryCode) throw new Error("请指定国家后再生成管理费对账单");
+  if (input.exchangeRates?.length) {
+    await applyArchiveExchangeRatesLocked({ countryCode, archiveMonth, rates: input.exchangeRates });
+  }
+  const remainingRequirements = await listArchiveRateRequirements({ countryCode, archiveMonth });
+  if (remainingRequirements.length) {
+    throw new Error(`仍有 ${remainingRequirements.length} 组合同缺少折算汇率，请填写后再生成对账单`);
+  }
   const rows = await queryRows<Row>(
     `
       SELECT * FROM monthlyinternalservicefees
       WHERE writeOffMonth = :archiveMonth
-      ${countryCode ? "AND countryCode = :countryCode" : ""}
+      AND countryCode = :countryCode
       AND archived = 0
     `,
     { archiveMonth, countryCode },
   );
   if (!rows.length) throw new Error("该月份没有可生成对账单的管理费明细");
-  const snapshotNo = `ISF-SNAP-${archiveMonth.replaceAll("-", "")}-${Date.now()}`;
+  await assertJcReadyToArchive(countryCode, new Set(rows.map((row) => String(row.ledgerId))));
+  const snapshotNo = `GLF${countryCode}-${archiveMonth.slice(0, 7).replace("-", "")}`;
   const totalAmount = rows.reduce((total, row) => total + Number(row.internalServiceFeeAmount ?? 0), 0);
   const totalReportingAmount = rows.reduce((total, row) => total + Number(row.internalServiceFeeReportingAmount ?? 0), 0);
   const reportingCurrencies = new Set(rows.map((row) => String(row.reportingCurrency ?? "")).filter(Boolean));
@@ -678,7 +908,7 @@ async function archiveInternalServiceFeesLocked(input: { countryCode?: string; a
   }
   await execute(
     `UPDATE monthlyinternalservicefees SET archived = 1, archivedAt = CURRENT_TIMESTAMP, archiveSnapshotNo = :snapshotNo
-     WHERE writeOffMonth = :archiveMonth AND archived = 0 ${countryCode ? "AND countryCode = :countryCode" : ""}`,
+     WHERE writeOffMonth = :archiveMonth AND archived = 0 AND countryCode = :countryCode`,
     { snapshotNo, archiveMonth, countryCode },
   );
   await freezeJcMonth(archiveMonth, countryCode, snapshotNo);
@@ -689,6 +919,147 @@ async function archiveInternalServiceFeesLocked(input: { countryCode?: string; a
   }
   for (const ledgerId of ledgerIds) await regenerateInternalServiceLedger(ledgerId);
   return { snapshotNo, itemCount: rows.length };
+}
+
+async function listArchiveRateRequirements(input: { countryCode: string; archiveMonth: string }) {
+  const rows = await queryRows<Row>(`
+    SELECT
+      fee.ledgerId,
+      fee.countryCode,
+      UPPER(COALESCE(NULLIF(fee.currency,''),billing.contractCurrency,'')) AS sourceCurrency,
+      UPPER(COALESCE(
+        NULLIF(internal.reportingCurrency,''),
+        CASE
+          WHEN UPPER(COALESCE(NULLIF(internal.procurementCurrency,''),NULLIF(purchaseItem.currency,''),billing.contractCurrency))
+               <> UPPER(COALESCE(billing.contractCurrency,''))
+          THEN COALESCE(NULLIF(internal.procurementCurrency,''),NULLIF(purchaseItem.currency,''),billing.contractCurrency)
+          ELSE billing.contractCurrency
+        END
+      )) AS targetCurrency,
+      UPPER(COALESCE(NULLIF(internal.procurementCurrency,''),NULLIF(purchaseItem.currency,''),billing.contractCurrency,'')) AS procurementCurrency,
+      DATE_FORMAT(billing.startMonth,'%Y-%m-%d') AS startMonth
+    FROM monthlyinternalservicefees fee
+    JOIN billinginstanceledgers billing ON billing.ledgerId=fee.ledgerId
+    LEFT JOIN internalserviceledgers internal ON internal.ledgerId=fee.ledgerId
+    LEFT JOIN purchaseorderitems purchaseItem ON purchaseItem.id=billing.purchaseOrderItemId
+    WHERE fee.writeOffMonth=:archiveMonth
+      ${input.countryCode ? "AND fee.countryCode=:countryCode" : ""}
+      AND fee.archived=0
+      AND UPPER(COALESCE(NULLIF(fee.currency,''),billing.contractCurrency,''))
+          <> UPPER(COALESCE(
+            NULLIF(internal.reportingCurrency,''),
+            CASE
+              WHEN UPPER(COALESCE(NULLIF(internal.procurementCurrency,''),NULLIF(purchaseItem.currency,''),billing.contractCurrency))
+                   <> UPPER(COALESCE(billing.contractCurrency,''))
+              THEN COALESCE(NULLIF(internal.procurementCurrency,''),NULLIF(purchaseItem.currency,''),billing.contractCurrency)
+              ELSE billing.contractCurrency
+            END
+          ))
+      AND (internal.exchangeRate IS NULL OR internal.exchangeRate <= 0)
+  `, { archiveMonth: input.archiveMonth, countryCode: input.countryCode });
+  const grouped = new Map<string, InternalServiceArchiveRateRequirement>();
+  for (const row of rows) {
+    const key = archiveRateRequirementKey(row as Record<string, unknown>);
+    const current = grouped.get(key);
+    if (current) {
+      current.rowCount += 1;
+    } else {
+      grouped.set(key, {
+        key,
+        countryCode: String(row.countryCode ?? ""),
+        sourceCurrency: String(row.sourceCurrency ?? ""),
+        targetCurrency: String(row.targetCurrency ?? ""),
+        procurementCurrency: String(row.procurementCurrency ?? ""),
+        startMonth: String(row.startMonth ?? ""),
+        ledgerCount: 1,
+        rowCount: 1,
+      });
+    }
+  }
+  return [...grouped.values()].sort((left, right) =>
+    left.countryCode.localeCompare(right.countryCode)
+    || left.startMonth.localeCompare(right.startMonth)
+    || left.sourceCurrency.localeCompare(right.sourceCurrency)
+    || left.targetCurrency.localeCompare(right.targetCurrency),
+  );
+}
+
+async function applyArchiveExchangeRatesLocked(input: {
+  countryCode: string;
+  archiveMonth: string;
+  rates: InternalServiceArchiveRateInput[];
+}) {
+  const requirements = await listArchiveRateRequirements({ countryCode: input.countryCode, archiveMonth: input.archiveMonth });
+  const requirementByKey = new Map(requirements.map((item) => [item.key, item]));
+  const ledgers = await queryRows<Row>(`
+    SELECT
+      fee.ledgerId,
+      fee.countryCode,
+      UPPER(COALESCE(NULLIF(fee.currency,''),billing.contractCurrency,'')) AS sourceCurrency,
+      UPPER(COALESCE(
+        NULLIF(internal.reportingCurrency,''),
+        CASE
+          WHEN UPPER(COALESCE(NULLIF(internal.procurementCurrency,''),NULLIF(purchaseItem.currency,''),billing.contractCurrency))
+               <> UPPER(COALESCE(billing.contractCurrency,''))
+          THEN COALESCE(NULLIF(internal.procurementCurrency,''),NULLIF(purchaseItem.currency,''),billing.contractCurrency)
+          ELSE billing.contractCurrency
+        END
+      )) AS targetCurrency,
+      UPPER(COALESCE(NULLIF(internal.procurementCurrency,''),NULLIF(purchaseItem.currency,''),billing.contractCurrency,'')) AS procurementCurrency,
+      DATE_FORMAT(billing.startMonth,'%Y-%m-%d') AS startMonth
+    FROM monthlyinternalservicefees fee
+    JOIN billinginstanceledgers billing ON billing.ledgerId=fee.ledgerId
+    LEFT JOIN internalserviceledgers internal ON internal.ledgerId=fee.ledgerId
+    LEFT JOIN purchaseorderitems purchaseItem ON purchaseItem.id=billing.purchaseOrderItemId
+    WHERE fee.writeOffMonth=:archiveMonth
+      ${input.countryCode ? "AND fee.countryCode=:countryCode" : ""}
+      AND fee.archived=0
+      AND (internal.exchangeRate IS NULL OR internal.exchangeRate <= 0)
+    GROUP BY fee.ledgerId,fee.countryCode,sourceCurrency,targetCurrency,procurementCurrency,startMonth
+  `, { archiveMonth: input.archiveMonth, countryCode: input.countryCode });
+  const rateByKey = new Map<string, number>();
+  for (const rate of input.rates) {
+    const key = archiveRateRequirementKey(rate);
+    if (!requirementByKey.has(key)) throw new Error("提交的汇率与当前对账月份不匹配，请刷新后重试");
+    const value = Number(rate.rate);
+    if (!Number.isFinite(value) || value <= 0) throw new Error(`汇率必须大于 0：${rate.targetCurrency} → ${rate.sourceCurrency}`);
+    rateByKey.set(key, value);
+  }
+  const affectedLedgerIds = new Set<string>();
+  for (const ledger of ledgers) {
+    const key = archiveRateRequirementKey(ledger as Record<string, unknown>);
+    const rate = rateByKey.get(key);
+    if (!rate) continue;
+    const targetCurrency = String(ledger.targetCurrency ?? "");
+    const procurementCurrency = String(ledger.procurementCurrency ?? "");
+    await execute(`
+      UPDATE internalserviceledgers
+      SET reportingCurrency=:targetCurrency,exchangeRate=:rate,
+        procurementCurrency=:procurementCurrency,
+        procurementToContractRate=CASE
+          WHEN :procurementCurrency=:targetCurrency THEN :rate
+          ELSE procurementToContractRate
+        END
+      WHERE ledgerId=:ledgerId
+    `, {
+      ledgerId: ledger.ledgerId,
+      targetCurrency,
+      procurementCurrency,
+      rate,
+    });
+    affectedLedgerIds.add(String(ledger.ledgerId));
+  }
+  for (const ledgerId of affectedLedgerIds) await regenerateInternalServiceLedger(ledgerId);
+}
+
+function archiveRateRequirementKey(input: Record<string, unknown> | InternalServiceArchiveRateInput) {
+  return [
+    String(input["countryCode"] ?? "").trim().toUpperCase(),
+    String(input["sourceCurrency"] ?? "").trim().toUpperCase(),
+    String(input["targetCurrency"] ?? "").trim().toUpperCase(),
+    String(input["procurementCurrency"] ?? "").trim().toUpperCase(),
+    String(input["startMonth"] ?? "").slice(0, 10),
+  ].join("|");
 }
 
 async function getLedger(ledgerId: string) {

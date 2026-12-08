@@ -22,6 +22,10 @@ export type DashboardServiceFeeSummary = ServiceFeeTotal & {
   conversion?: Array<{ currency: string; amount: number | null; rateToUsd: number | null }>;
 };
 
+export type DashboardServiceFeeCurrencyTotal = ServiceFeeTotal & {
+  currency: string;
+};
+
 export type DashboardNewInstanceSource = {
   monthSource: string;
   countryCode?: string | null;
@@ -137,6 +141,12 @@ export function buildServiceFeeView(rows: DashboardServiceFeeSummary[], monthLim
     entries.push(row);
     groups.set(key, entries);
   }
+  const totalByCurrency = (entries: DashboardServiceFeeSummary[]): DashboardServiceFeeCurrencyTotal[] => (
+    [...new Set(entries.map((row) => row.currency))].sort().map((currency) => ({
+      currency,
+      ...sumServiceFees(entries.filter((row) => row.currency === currency)),
+    }))
+  );
   return {
     months,
     rows: [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, entries]) => ({
@@ -146,7 +156,8 @@ export function buildServiceFeeView(rows: DashboardServiceFeeSummary[], monthLim
       values: months.map((month) => entries.find((row) => row.month === month) ?? null),
       total: sumServiceFees(entries),
     })),
-    totalsByCurrency: [...new Set(visible.map((row) => row.currency))].sort().map((currency) => ({ currency, ...sumServiceFees(visible.filter((row) => row.currency === currency)) })),
+    monthTotals: months.map((month) => totalByCurrency(visible.filter((row) => row.month === month))),
+    totalsByCurrency: totalByCurrency(visible),
   };
 }
 

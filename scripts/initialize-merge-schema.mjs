@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS common_undertaking_units (
 
 CREATE TABLE IF NOT EXISTS common_customer_contacts (
   contactId VARCHAR(64) NOT NULL PRIMARY KEY,
-  customerId VARCHAR(64) NOT NULL,
+  customerId VARCHAR(64) NULL,
   name VARCHAR(255) NULL,
   title VARCHAR(255) NULL,
   phone VARCHAR(100) NULL,
@@ -412,6 +412,7 @@ CREATE TABLE IF NOT EXISTS po_customer_pos (
   quotationId CHAR(36) NULL,
   quotationNo VARCHAR(100) NULL,
   opportunityId VARCHAR(64) NULL,
+  prospectId VARCHAR(64) NULL,
   createdByUserId VARCHAR(80) NULL,
   createdByName VARCHAR(255) NULL,
   updatedByUserId VARCHAR(80) NULL,
@@ -461,6 +462,7 @@ CREATE TABLE IF NOT EXISTS po_quotations (
   sourcePoId CHAR(36) NULL,
   sourcePoNo VARCHAR(100) NULL,
   opportunityId VARCHAR(64) NULL,
+  prospectId VARCHAR(64) NULL,
   currency VARCHAR(10) NOT NULL DEFAULT 'USD',
   exchangeRateUsd DECIMAL(18,8) NOT NULL DEFAULT 6.82,
   exchangeRateMxn DECIMAL(18,8) NOT NULL DEFAULT 0.06,
@@ -650,6 +652,7 @@ CREATE TABLE IF NOT EXISTS po_settlement_expenses (
 CREATE TABLE IF NOT EXISTS po_settlement_sales (
   id CHAR(36) NOT NULL PRIMARY KEY,
   projectId CHAR(36) NOT NULL,
+  sourceInvoiceId CHAR(36) NULL COMMENT '来源收入发票ID；用于自动生成销售收入时幂等同步',
   description VARCHAR(255) NULL,
   amount DECIMAL(18,4) NOT NULL DEFAULT 0,
   currency VARCHAR(10) NOT NULL DEFAULT 'USD',
@@ -662,6 +665,7 @@ CREATE TABLE IF NOT EXISTS po_settlement_sales (
   bankSerialNo VARCHAR(255) NULL COMMENT '银行流水号',
   createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_po_settlement_sales_source_invoice (sourceInvoiceId),
   KEY idx_po_settlement_sales_project (projectId)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

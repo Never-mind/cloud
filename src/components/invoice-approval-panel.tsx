@@ -25,6 +25,7 @@ import { applyInvoiceLineAmounts, invoiceLineAllocationCoverage, matchingInvoice
 import { normalizeInvoiceMoneyInput } from "@/lib/invoice-money-input";
 import { updateInvoiceReviewAmounts } from "@/lib/invoice-review";
 import { InvoiceApprovalLinesEditor } from "./invoice-approval-lines-editor";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Option = { key: string; value: string; label: string };
 
@@ -381,7 +382,7 @@ export function InvoiceApprovalPanel({
         disabled={loading || submitting || readingAttachments} onChange={(key,value)=>void changePartner(key,value)}/>
       {sourceType === "prepayment_contract" ? <label className="grid gap-1 text-sm">合同折算汇率（1 {form.amountCurrency} = N {prefill.currency}）<Input type="number" step="any" disabled={submitting || loading || form.amountCurrency === prefill.currency} value={form.amountCurrency === prefill.currency ? "1" : form.businessExchangeRate} onChange={e => setForm(current => ({ ...current, businessExchangeRate: e.target.value }))} /></label> : null}
       {loading ? <p className="text-sm text-ink-3">正在更新开票资料和审批主体…</p> : null}
-      {partnerError ? <p role="alert" className="text-sm text-danger">{partnerError}</p> : null}
+      <FormErrorNotice message={partnerError} />
       {onAllocationChange?<InvoiceAllocationEditor sourceType={sourceType} sourceId={sourceId} currency={form.amountCurrency} totals={{...form,amountIncludingTax:prefill.branch==="cl"?form.chileAmount:form.amountIncludingTax}} value={financialPlan} showLineLayout={prefill.branch!=="mx"} manualInvoiceAmounts={prefill.branch==="mx"} onChange={changeAllocationPlan} disabled={submitting||loading||Boolean(prefill.existingApproval)} onTotalsChange={totals=>setForm(current=>({...current,amountExcludingTax:String(totals.amountExcludingTax),taxAmount:String(totals.taxAmount),taxRate:String(totals.taxRate??""),amountIncludingTax:String(totals.amountIncludingTax),chileAmount:String(totals.amountIncludingTax)}))}/>:null}
       {prefill.existingApproval ? (
         <Notice tone="info">

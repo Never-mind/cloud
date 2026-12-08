@@ -104,6 +104,8 @@ type SettlementExpense = {
 type SettlementSale = {
   id: string;
   projectId: string;
+  /** 由收入发票自动生成的销售收入，记录来源发票，保证确认动作幂等。 */
+  sourceInvoiceId?: string | null;
   description: string | null;
   amount: number;
   currency: SettlementCurrency;
@@ -423,6 +425,148 @@ async function updateProjectActor(projectId: string, actor: OperationActor | nul
   );
 }
 
+export function incomeInvoiceSaleSnapshot(
+  invoice: Pick<SettlementInvoice, "id" | "type" | "invoiceEntity" | "invoiceNo" | "invoiceDate" | "accountingDate" | "actualReceiptDate" | "updatedAt" | "invoiceTotal" | "invoiceTaxExcludedTotal" | "taxRate" | "currency" | "exchangeRate" | "bankSerialNo">,
+  now = new Date(),
+) {
+  const exchangeRate = numeric(invoice.exchangeRate, 1) || 1;
+  return {
+    sourceInvoiceId: invoice.id,
+    description: `收入确认：${invoice.invoiceNo || "未填发票号"}${invoice.invoiceEntity ? `（${invoice.invoiceEntity}）` : ""}`,
+    amount: round(numeric(invoice.invoiceTotal)),
+    currency: validCurrency(invoice.currency) ? invoice.currency : "USD",
+    priceType: "tax_included" as const,
+    taxRate: round(numeric(invoice.taxRate)),
+    receivedRevenueTaxIncludedUsd: round(numeric(invoice.invoiceTotal) / exchangeRate),
+    receivedRevenueUsd: round(numeric(invoice.invoiceTaxExcludedTotal) / exchangeRate),
+    invoiceNo: invoice.invoiceNo,
+    receivedAt: normalizeDateOnlyValue(invoice.actualReceiptDate)
+      || normalizeDateOnlyValue(invoice.accountingDate)
+      || localDateOnly(now),
+    bankSerialNo: normalizeBankSerialNo(invoice.bankSerialNo),
+  };
+}
+
+export function nextFabricatedBankSerialNo(projectNo: string, existingSerialNos: Array<string | null | undefined>) {
+  const prefix = `FBSN-${projectNo}-`;
+  const maxSequence = existingSerialNos.reduce((max, value) => {
+    const textValue = String(value ?? "").trim();
+    if (!textValue.startsWith(prefix)) return max;
+    const suffix = textValue.slice(prefix.length);
+    return /^\d+$/.test(suffix) ? Math.max(max, Number(suffix)) : max;
+  }, 0);
+  return `${prefix}${maxSequence + 1}`;
+}
+
+/**
+ * 收入发票确认（isPaid=true）后同步一条销售收入明细。
+ *
+ * 老数据里已有手工销售收入与发票金额一致时优先认领该行，不再重复新增；
+ * 新数据通过 sourceInvoiceId 一一绑定，重复点击确认或修改发票金额时只更新原行。
+ */
+export async function syncConfirmedIncomeInvoiceSales(projectId: string) {
+  const [projectRows, invoices, existingSales] = await Promise.all([
+    queryRows<Pick<SettlementProject, "projectNo">>(
+      "SELECT projectNo FROM merge_po_settlement_projects WHERE id = :projectId LIMIT 1",
+      { projectId },
+    ),
+    queryRows<SettlementInvoice>(
+      `SELECT * FROM merge_po_settlement_invoices
+        WHERE projectId = :projectId AND type = 'income'
+        ORDER BY createdAt, id`,
+      { projectId },
+    ),
+    queryRows<SettlementSale>(
+      `SELECT * FROM merge_po_settlement_sales
+        WHERE projectId = :projectId
+        ORDER BY createdAt, id`,
+      { projectId },
+    ),
+  ]);
+  const paidInvoices = invoices.filter((invoice) => Boolean(invoice.isPaid) && numeric(invoice.invoiceTotal) > 0);
+  const paidInvoiceIds = new Set(paidInvoices.map((invoice) => String(invoice.id)));
+  const usedSaleIds = new Set<string>();
+  const projectNo = text(projectRows[0]?.projectNo) || projectId;
+  const existingBankSerialNos = [...invoices, ...existingSales].map((row) => row.bankSerialNo);
+  const linkedSalesByInvoice = new Map(
+    existingSales
+      .filter((sale) => sale.sourceInvoiceId)
+      .map((sale) => [String(sale.sourceInvoiceId), sale] as const),
+  );
+
+  for (const invoice of paidInvoices) {
+    let bankSerialNo = normalizeBankSerialNo(invoice.bankSerialNo);
+    if (!bankSerialNo) {
+      bankSerialNo = nextFabricatedBankSerialNo(projectNo, existingBankSerialNos);
+      existingBankSerialNos.push(bankSerialNo);
+      await execute(
+        "UPDATE merge_po_settlement_invoices SET bankSerialNo=:bankSerialNo WHERE id=:id AND projectId=:projectId",
+        { id: invoice.id, projectId, bankSerialNo },
+      );
+      invoice.bankSerialNo = bankSerialNo;
+    }
+    const snapshot = incomeInvoiceSaleSnapshot(invoice);
+    let sale = linkedSalesByInvoice.get(String(invoice.id));
+    if (!sale) {
+      const candidates = existingSales.filter((candidate) => {
+        if (candidate.sourceInvoiceId || usedSaleIds.has(String(candidate.id))) return false;
+        if (candidate.currency !== snapshot.currency) return false;
+        if (Math.abs(numeric(candidate.receivedRevenueTaxIncludedUsd) - snapshot.receivedRevenueTaxIncludedUsd) > 0.011) return false;
+        if (Math.abs(numeric(candidate.taxRate) - snapshot.taxRate) > 0.0001) return false;
+        return !invoice.invoiceNo || !candidate.invoiceNo || candidate.invoiceNo === invoice.invoiceNo;
+      });
+      if (candidates.length > 1) {
+        throw new Error(`发票 ${invoice.invoiceNo || invoice.id} 对应到多条金额相同的销售收入，请先核对后重试`);
+      }
+      sale = candidates[0];
+    }
+
+    if (sale) {
+      usedSaleIds.add(String(sale.id));
+      await execute(
+        `UPDATE merge_po_settlement_sales
+            SET sourceInvoiceId=:sourceInvoiceId,
+                description=COALESCE(NULLIF(description, ''), :description),
+                amount=:amount,
+                currency=:currency,
+                priceType=:priceType,
+                taxRate=:taxRate,
+                receivedRevenueTaxIncludedUsd=:includedUsd,
+                receivedRevenueUsd=:excludedUsd,
+                invoiceNo=:invoiceNo,
+                receivedAt=:receivedAt,
+                bankSerialNo=COALESCE(:bankSerialNo, NULLIF(bankSerialNo, ''))
+          WHERE id=:id AND projectId=:projectId`,
+        { id: sale.id, projectId, includedUsd: snapshot.receivedRevenueTaxIncludedUsd, excludedUsd: snapshot.receivedRevenueUsd, ...snapshot },
+      );
+    } else {
+      const id = randomUUID();
+      usedSaleIds.add(id);
+      await execute(
+        `INSERT INTO merge_po_settlement_sales
+          (id,projectId,sourceInvoiceId,description,amount,currency,priceType,taxRate,
+           receivedRevenueTaxIncludedUsd,receivedRevenueUsd,invoiceNo,receivedAt,bankSerialNo)
+         VALUES
+          (:id,:projectId,:sourceInvoiceId,:description,:amount,:currency,:priceType,:taxRate,
+           :includedUsd,:excludedUsd,:invoiceNo,:receivedAt,:bankSerialNo)`,
+        { id, projectId, includedUsd: snapshot.receivedRevenueTaxIncludedUsd, excludedUsd: snapshot.receivedRevenueUsd, ...snapshot },
+      );
+      existingSales.push({ ...(snapshot as unknown as SettlementSale), id, projectId, createdAt: "", updatedAt: "" });
+    }
+  }
+
+  for (const sale of existingSales) {
+    if (sale.sourceInvoiceId && paidInvoiceIds.has(String(sale.sourceInvoiceId))) continue;
+    if (sale.sourceInvoiceId) {
+      await execute(
+        "DELETE FROM merge_po_settlement_sales WHERE id=:id AND projectId=:projectId",
+        { id: sale.id, projectId },
+      );
+    }
+  }
+  return { confirmedIncomeInvoiceCount: paidInvoices.length };
+}
+
 async function recalculateProject(projectId: string, actor: OperationActor | null = null) {
   const project = await getProject(projectId);
   const quotationRows = await queryRows<Pick<ProjectQuotation, "exchangeRateUsd" | "exchangeRateMxn">>(
@@ -447,6 +591,7 @@ async function recalculateProject(projectId: string, actor: OperationActor | nul
   }
   const items = (await queryRows<SettlementItem>("SELECT * FROM merge_po_settlement_items WHERE projectId = :projectId ORDER BY lineNo, createdAt, id", { projectId })).map(normalizeItem);
   const expenses = (await queryRows<SettlementExpense>("SELECT * FROM merge_po_settlement_expenses WHERE projectId = :projectId ORDER BY createdAt, id", { projectId })).map(normalizeExpense);
+  await syncConfirmedIncomeInvoiceSales(projectId);
   const sales = (await queryRows<SettlementSale>("SELECT * FROM merge_po_settlement_sales WHERE projectId = :projectId ORDER BY receivedAt, createdAt, id", { projectId })).map(normalizeSale);
 
   for (const item of items) {
@@ -483,7 +628,13 @@ async function recalculateProject(projectId: string, actor: OperationActor | nul
     }
   }
   for (const sale of sales) {
-    const amounts = settlementAmounts(sale, project);
+    /**
+     * 发票自动生成的收入以发票汇率锁定 USD 金额；手工销售收入仍按项目汇率重算。
+     * 这样发票币种和项目报价币种不同时，也不会在每次打开项目时发生金额漂移。
+     */
+    const amounts = sale.sourceInvoiceId
+      ? { taxIncludedUsd: sale.receivedRevenueTaxIncludedUsd, taxExcludedUsd: sale.receivedRevenueUsd }
+      : settlementAmounts(sale, project);
     if (round(sale.receivedRevenueTaxIncludedUsd) !== amounts.taxIncludedUsd || round(sale.receivedRevenueUsd) !== amounts.taxExcludedUsd) {
       await execute(
         `UPDATE merge_po_settlement_sales
@@ -1023,6 +1174,7 @@ export async function updateSettlementSale(projectId: string, saleId: string, in
   const project = await getProject(projectId); assertEditable(project);
   const sale = (await queryRows<SettlementSale>("SELECT * FROM merge_po_settlement_sales WHERE id=:id AND projectId=:projectId LIMIT 1", { id: saleId, projectId }))[0];
   if (!sale) throw new Error("销售收入不存在");
+  if (sale.sourceInvoiceId) throw new Error("该销售收入由收入发票自动生成，请在发票管理中修改或取消收入确认");
   const values = inputValues(input, { currency: validCurrency(sale.currency) ? sale.currency : "USD", priceType: validPriceType(sale.priceType) ? sale.priceType : "tax_included" });
   const amounts = settlementAmounts(values, project);
   await execute(
@@ -1034,6 +1186,8 @@ export async function updateSettlementSale(projectId: string, saleId: string, in
 
 export async function deleteSettlementSale(projectId: string, saleId: string, actor: OperationActor | null) {
   const project = await getProject(projectId); assertEditable(project);
+  const sale = (await queryRows<SettlementSale>("SELECT id,sourceInvoiceId FROM merge_po_settlement_sales WHERE id=:id AND projectId=:projectId LIMIT 1", { id: saleId, projectId }))[0];
+  if (sale?.sourceInvoiceId) throw new Error("该销售收入由收入发票自动生成，请在发票管理中取消收入确认");
   await execute("DELETE FROM merge_po_settlement_sales WHERE id=:id AND projectId=:projectId", { id: saleId, projectId });
   return touchAndRecalculate(projectId, actor);
 }

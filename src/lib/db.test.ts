@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import { buildDbConfig, physicalTableName, rewriteSqlTables } from "./db";
 
 describe("database pool configuration", () => {
-  it("uses a small default connection pool to avoid exhausting local MySQL", () => {
-    expect(buildDbConfig({}).connectionLimit).toBe(5);
+  it("uses a bounded default connection pool for shared remote database access", () => {
+    expect(buildDbConfig({}).connectionLimit).toBe(8);
+    expect(buildDbConfig({}).maxIdle).toBe(8);
+    expect(buildDbConfig({}).idleTimeout).toBe(300_000);
+    expect(buildDbConfig({}).enableKeepAlive).toBe(true);
   });
 
   it("uses merge as the default database for the combined system", () => {

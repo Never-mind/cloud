@@ -6,6 +6,7 @@ import { Button, Input } from "./ui";
 import { Modal } from "./modal";
 import { confirmDialog, notify } from "./app-dialog";
 import { formatDisplayValue, formatMoneyValue } from "@/lib/display-format";
+import { FormErrorNotice } from "./form-error-notice";
 
 type Row = Record<string, unknown>;
 
@@ -209,7 +210,7 @@ export function CrmInvoiceAllocationModal({
       widthClass="max-w-4xl"
     >
       {loading ? <div className="py-10 text-center text-sm text-ink-3">加载中…</div> : null}
-      {error ? <div className="rounded border border-danger-border bg-danger-soft px-3 py-2 text-sm text-danger">{error}</div> : null}
+      <FormErrorNotice message={error} />
       {plan && !loading ? (
         <>
           <div className="flex flex-wrap items-center gap-4 border-b border-line-soft pb-3 text-sm">

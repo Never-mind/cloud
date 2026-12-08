@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Paperclip, Upload, X } from "lucide-react";
 import { Button, IconButton, Input } from "./ui";
 import { INVOICE_ATTACHMENT_LIMITS as LIMITS, invoiceAttachmentKey as key, type InvoiceAttachmentOption, type InvoiceAttachmentSelection, type InvoiceAttachmentUpload } from "@/lib/invoice-approval-attachments";
+import { FormErrorNotice } from "./form-error-notice";
 
 export function InvoiceApprovalAttachments({ options, value, onChange, disabled = false, requireCsf = false, onBusyChange }: {
   options: InvoiceAttachmentOption[]; value: InvoiceAttachmentSelection;
@@ -81,6 +82,6 @@ export function InvoiceApprovalAttachments({ options, value, onChange, disabled 
     </ul>
     {!refs.length && !uploads.length ? <p className="text-sm text-ink-3">暂无审批材料</p> : null}
     <p className="mt-2 text-xs text-ink-3">最多 10 个，单个不超过 10 MB，总计不超过 30 MB{reading ? " · 正在读取文件…" : ""}</p>
-    {error ? <p role="alert" className="mt-2 text-sm text-danger">{error}</p> : null}
+    <FormErrorNotice className="mt-2" message={error} />
   </section>;
 }

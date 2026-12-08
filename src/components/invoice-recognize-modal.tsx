@@ -9,6 +9,7 @@ import { usePartnerOptions } from "./invoice-draft-modal";
 import { InvoiceRecognitionReview } from "./invoice-recognition-review";
 import { completeInvoiceReviewAmounts, updateInvoiceReviewAmounts, validateInvoiceReview, type InvoiceReviewAmounts } from "@/lib/invoice-review";
 import type { InvoiceRecognition, RecognizedInvoiceForm } from "@/lib/invoice-recognition-service";
+import { FormErrorNotice } from "./form-error-notice";
 
 const emptyForm: RecognizedInvoiceForm = { type: "", accountPeriod: "", accountingDate: "", invoiceNo: "", invoiceDate: "", receivableDate: "", currency: "", exchangeRate: "", invoiceTotal: "", taxRate: "", amountExcludingTax: "", taxAmount: "", companyEntityId: "", companyEntity: "", invoiceEntityId: "", invoiceEntity: "", invoiceEntityType: "", taxUuid: "" };
 
@@ -76,7 +77,7 @@ export function InvoiceRecognizeModal({ open, projectId, onClose, onSaved }: {
     <div className="space-y-4">
       <input ref={inputRef} className="hidden" type="file" onChange={event => { const next = event.target.files?.[0]; event.target.value = ""; if (next) void recognize(next); }} />
       <Button disabled={busy || saving} onClick={() => inputRef.current?.click()}><FileUp size={16} />{busy ? "正在识别…" : file ? "重新上传并识别" : "上传并识别"}</Button>
-      {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+      <FormErrorNotice message={error} />
       <InvoiceRecognitionReview recognition={recognition} file={file} values={amounts} direction={draft.type} />
       {file ? <fieldset disabled={busy || saving} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <label className="flex flex-col gap-1 text-sm">类型<Select value={draft.type} onChange={event => {
