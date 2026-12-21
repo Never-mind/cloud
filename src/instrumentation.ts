@@ -6,5 +6,7 @@ export async function register() {
     startCostPaymentAutoSync();
     const { startFrappeDemandAutoSync } = await import("./lib/frappe-demand-auto-sync");
     startFrappeDemandAutoSync();
+    const { startFeishuBotWorker } = await import("./lib/feishu-bot-auto-sync");
+    startFeishuBotWorker();
   }
 }

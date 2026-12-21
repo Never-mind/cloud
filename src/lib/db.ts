@@ -203,6 +203,20 @@ export function getDb() {
 
 export type Row = Record<string, unknown>;
 
+export function normalizeSqlParams(params: Row): Row {
+  let changed = false;
+  const normalized: Row = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined) {
+      normalized[key] = null;
+      changed = true;
+    } else {
+      normalized[key] = value;
+    }
+  }
+  return changed ? normalized : params;
+}
+
 export async function closeDb() {
   if (dbGlobal.__suanliDbPool) {
     await dbGlobal.__suanliDbPool.end();
@@ -236,13 +250,14 @@ export async function queryRows<T extends Row>(sql: string, params: Row = {}): P
 
 export async function queryRowsRaw<T extends Row>(sql: string, params: Row = {}): Promise<T[]> {
   const rewrittenSql = rewriteSqlTables(sql);
-  const cacheKey = getCountQueryCacheKey(rewrittenSql, params);
+  const normalizedParams = normalizeSqlParams(params);
+  const cacheKey = getCountQueryCacheKey(rewrittenSql, normalizedParams);
   if (cacheKey) {
     const cached = countQueryCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) return cached.rows as T[];
     if (cached) countQueryCache.delete(cacheKey);
   }
-  const [rows] = await getDb().query<QueryResult>(rewrittenSql, params as any);
+  const [rows] = await getDb().query<QueryResult>(rewrittenSql, normalizedParams as any);
   if (cacheKey) countQueryCache.set(cacheKey, { expiresAt: Date.now() + DB_COUNT_CACHE_MS, rows });
   return rows as T[];
 }
@@ -252,7 +267,7 @@ export async function execute(sql: string, params: Row = {}) {
 }
 
 export async function executeRaw(sql: string, params: Row = {}) {
-  const [result] = await getDb().execute(rewriteSqlTables(sql), params as any);
+  const [result] = await getDb().execute(rewriteSqlTables(sql), normalizeSqlParams(params) as any);
   countQueryCache.clear();
   return result;
 }
@@ -273,12 +288,12 @@ export async function withTransaction<T>(callback: (connection: mysql.PoolConnec
 }
 
 export async function queryRowsInTransaction<T extends Row>(connection: mysql.PoolConnection, sql: string, params: Row = {}): Promise<T[]> {
-  const [rows] = await connection.query<QueryResult>(rewriteSqlTables(sql), params as any);
+  const [rows] = await connection.query<QueryResult>(rewriteSqlTables(sql), normalizeSqlParams(params) as any);
   return rows as T[];
 }
 
 export async function executeInTransaction(connection: mysql.PoolConnection, sql: string, params: Row = {}) {
-  const [result] = await connection.execute(rewriteSqlTables(sql), params as any);
+  const [result] = await connection.execute(rewriteSqlTables(sql), normalizeSqlParams(params) as any);
   countQueryCache.clear();
   return result;
 }

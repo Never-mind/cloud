@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Download, ExternalLink, Eye, FileUp, Plus, RefreshCw, Search, Trash2, XCircle } from "lucide-react";
+import { Download, ExternalLink, Eye, FileUp, Plus, RefreshCw, Search, Send, Trash2, XCircle } from "lucide-react";
 import { Button, IconButton, IconLink, Input, Panel, Select } from "./ui";
 import { Modal } from "./modal";
 import { PaginationBar } from "./pagination-bar";
@@ -49,6 +49,7 @@ export function InvoicesPage() {
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [batchImportOpen, setBatchImportOpen] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [sendingId, setSendingId] = useState<string | null>(null);
 
   const downloadInvoice = useCallback(async (row: InvoiceRow) => {
     const id = text(row.id);
@@ -117,6 +118,25 @@ export function InvoicesPage() {
       setDetail(data.invoice);
     } catch (error) {
       notify(error instanceof Error ? error.message : "详情加载失败", "error");
+    }
+  }, []);
+
+  const sendInvoiceToFeishu = useCallback(async (row: InvoiceRow) => {
+    const id = text(row.id);
+    setSendingId(id);
+    try {
+      const response = await fetch(`/api/invoices/${encodeURIComponent(id)}/send-feishu`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "发送到飞书失败");
+      notify(`已将发票 ${text(row.invoiceNo)} 发送到你的飞书${data.recipientName ? `（${data.recipientName}）` : ""}`, "success");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "发送到飞书失败", "error");
+    } finally {
+      setSendingId(null);
     }
   }, []);
 
@@ -239,6 +259,14 @@ export function InvoicesPage() {
                         <IconButton icon={<Eye size={15} />} label="查看" onClick={() => void openDetail(text(row.id))} />
                         <IconLink href={`/api/invoices/${encodeURIComponent(text(row.id))}/file?inline=1`} label={text(row.source) === "generated" ? "在新标签打开票面 PDF" : "在新标签打开原文件"} rel="noreferrer" target="_blank"><ExternalLink size={15} /></IconLink>
                         <IconButton icon={<Download size={15} />} disabled={downloadingId !== null} label={downloadingId === text(row.id) ? "正在准备文件…" : text(row.source) === "generated" ? "下载票面 PDF" : "下载原文件"} onClick={() => void downloadInvoice(row)} />
+                        {text(row.status) === "issued" ? (
+                          <IconButton
+                            icon={<Send size={15} />}
+                            disabled={sendingId !== null}
+                            label={sendingId === text(row.id) ? "正在发送到飞书…" : "发送到我的飞书"}
+                            onClick={() => void sendInvoiceToFeishu(row)}
+                          />
+                        ) : null}
                         {text(row.source) === "generated" && text(row.status) !== "void" ? (
                           <IconButton icon={<RefreshCw size={15} />} label="重新生成票面" onClick={() => void regenerate(row)} />
                         ) : null}
@@ -279,7 +307,12 @@ export function InvoicesPage() {
             {text(detail.source) === "generated" ? <a className="text-sm text-ink-3" href={`/api/invoices/${encodeURIComponent(text(detail.id))}/file?format=html`}>下载HTML（打印用）</a> : null}
             <Button disabled={downloadingId !== null} onClick={() => void downloadInvoice(detail)}>
               {downloadingId === text(detail.id) ? "正在准备文件…" : text(detail.source) === "generated" ? "下载PDF" : "下载原文件"}
-            </Button></>}
+            </Button>
+            {text(detail.status) === "issued" ? (
+              <Button disabled={sendingId !== null} onClick={() => void sendInvoiceToFeishu(detail)} tone="primary">
+                <Send size={15} />{sendingId === text(detail.id) ? "正在发送…" : "发送到我的飞书"}
+              </Button>
+            ) : null}</>}
           onClose={() => setDetail(null)}
           title={`发票 ${text(detail.invoiceNo)}`}
           widthClass="max-w-4xl"

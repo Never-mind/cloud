@@ -60,6 +60,7 @@
     "schema:settlement-item-change": "tsx scripts/migrate-settlement-item-change.ts",
     "schema:settlement-income-sales": "tsx scripts/migrate-settlement-income-sales.ts",
     "schema:feishu-approvals": "tsx scripts/migrate-feishu-approvals.ts",
+    "schema:feishu-bot": "tsx scripts/migrate-feishu-bot.ts",
     "schema:invoice-approval-returns": "tsx scripts/migrate-invoice-approval-returns.ts",
     "schema:feishu-payment-confirmed": "tsx scripts/migrate-feishu-payment-confirmed.ts",
     "feishu:invoice-approval": "tsx scripts/feishu-invoice-approval.ts",

@@ -25,6 +25,7 @@ const publicPaths = [
   "/api/auth/login",
   "/api/auth/feishu",
   "/api/auth/logout",
+  "/api/feishu/bot/events",
   "/icon.svg",
   "/icons",
   "/manifest.webmanifest",
