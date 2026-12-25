@@ -486,6 +486,9 @@ async function regenerateInternalServiceLedgerLocked(ledgerId: string) {
         (${monthlyFields.join(",")})
        VALUES ${monthlyValues}
        ON DUPLICATE KEY UPDATE
+        countryCode=VALUES(countryCode),batchName=VALUES(batchName),requestNo=VALUES(requestNo),poNo=VALUES(poNo),
+        deviceCode=VALUES(deviceCode),modelCode=VALUES(modelCode),nameEn=VALUES(nameEn),
+        quantity=VALUES(quantity),currency=VALUES(currency),
         internalServiceFeeAmount=VALUES(internalServiceFeeAmount),sourceType=VALUES(sourceType),
         reportingCurrency=VALUES(reportingCurrency),exchangeRate=VALUES(exchangeRate),
         internalServiceFeeReportingAmount=VALUES(internalServiceFeeReportingAmount),
@@ -500,7 +503,9 @@ async function regenerateInternalServiceLedgerLocked(ledgerId: string) {
 
 export async function listInternalServiceFees(searchParams: URLSearchParams) {
   const params: Row = {};
-  const where: string[] = [];
+  const where: string[] = [
+    "NOT EXISTS (SELECT 1 FROM internalserviceledgers voided WHERE voided.ledgerId = fee.ledgerId AND voided.voidedAt IS NOT NULL)",
+  ];
   const keyword = searchParams.get("keyword")?.trim();
   const countryCode = searchParams.get("countryCode")?.trim();
   const batchName = searchParams.get("batchName")?.trim();
@@ -621,6 +626,7 @@ export async function listInternalServiceFeeSummary(searchParams: URLSearchParam
       l.status
     FROM internalserviceledgers l
     WHERE COALESCE(l.ledgerType,'instance')<>'history_adjustment'
+      AND l.voidedAt IS NULL
     UNION ALL
     SELECT
       c.id AS ledgerId,
@@ -643,7 +649,7 @@ export async function listInternalServiceFeeSummary(searchParams: URLSearchParam
         ELSE '待核定'
       END AS status
     FROM merge_power_internalservicejccomponents c
-    INNER JOIN internalserviceledgers source ON source.ledgerId=c.ledgerId
+    INNER JOIN internalserviceledgers source ON source.ledgerId=c.ledgerId AND source.voidedAt IS NULL
   `;
   const statsSql = `
     SELECT ledgerId,
@@ -691,7 +697,11 @@ export async function listInternalServiceFeeFilterOptions(searchParams: URLSearc
   if (!expression) return { options: [] as Array<{ value: string; count: number }> };
   const params: Row = {};
   const keyword = searchParams.get("keyword")?.trim() ?? "";
-  const where = [`${expression} IS NOT NULL`, `TRIM(CAST(${expression} AS CHAR)) <> ''`];
+  const where = [
+    `${expression} IS NOT NULL`,
+    `TRIM(CAST(${expression} AS CHAR)) <> ''`,
+    "NOT EXISTS (SELECT 1 FROM internalserviceledgers voided WHERE voided.ledgerId = monthlyinternalservicefees.ledgerId AND voided.voidedAt IS NOT NULL)",
+  ];
   if (keyword) { where.push(`${expression} LIKE :optionKeyword`); params.optionKeyword = `%${keyword}%`; }
   appendTableFilterOptionConditions(where, params, expressions, searchParams, field);
   const rows = await cachedInternalServiceFeeRead(`options:fees:${searchParams.toString()}`, 300_000, () =>
@@ -823,8 +833,9 @@ export async function getInternalServiceArchivePreview(input: { countryCode?: st
   const countryCode = input.countryCode?.trim() ?? "";
   const [{ itemCount }] = await queryRows<Row>(`
     SELECT COUNT(*) AS itemCount
-    FROM monthlyinternalservicefees
-    WHERE writeOffMonth=:archiveMonth ${countryCode ? "AND countryCode=:countryCode" : ""} AND archived=0
+    FROM monthlyinternalservicefees fee
+    WHERE fee.writeOffMonth=:archiveMonth ${countryCode ? "AND fee.countryCode=:countryCode" : ""} AND fee.archived=0
+      AND NOT EXISTS (SELECT 1 FROM internalserviceledgers voided WHERE voided.ledgerId = fee.ledgerId AND voided.voidedAt IS NOT NULL)
   `, { archiveMonth, countryCode });
   const requirements = await listArchiveRateRequirements({ countryCode, archiveMonth });
   return { archiveMonth, countryCode, itemCount: Number(itemCount ?? 0), requirements };
@@ -872,10 +883,11 @@ async function archiveInternalServiceFeesLocked(input: {
   }
   const rows = await queryRows<Row>(
     `
-      SELECT * FROM monthlyinternalservicefees
-      WHERE writeOffMonth = :archiveMonth
-      AND countryCode = :countryCode
-      AND archived = 0
+      SELECT fee.* FROM monthlyinternalservicefees fee
+      WHERE fee.writeOffMonth = :archiveMonth
+      AND fee.countryCode = :countryCode
+      AND fee.archived = 0
+      AND NOT EXISTS (SELECT 1 FROM internalserviceledgers voided WHERE voided.ledgerId = fee.ledgerId AND voided.voidedAt IS NOT NULL)
     `,
     { archiveMonth, countryCode },
   );
@@ -907,8 +919,9 @@ async function archiveInternalServiceFeesLocked(input: {
     );
   }
   await execute(
-    `UPDATE monthlyinternalservicefees SET archived = 1, archivedAt = CURRENT_TIMESTAMP, archiveSnapshotNo = :snapshotNo
-     WHERE writeOffMonth = :archiveMonth AND archived = 0 AND countryCode = :countryCode`,
+    `UPDATE monthlyinternalservicefees fee SET archived = 1, archivedAt = CURRENT_TIMESTAMP, archiveSnapshotNo = :snapshotNo
+     WHERE fee.writeOffMonth = :archiveMonth AND fee.archived = 0 AND fee.countryCode = :countryCode
+       AND NOT EXISTS (SELECT 1 FROM internalserviceledgers voided WHERE voided.ledgerId = fee.ledgerId AND voided.voidedAt IS NOT NULL)`,
     { snapshotNo, archiveMonth, countryCode },
   );
   await freezeJcMonth(archiveMonth, countryCode, snapshotNo);
@@ -945,6 +958,7 @@ async function listArchiveRateRequirements(input: { countryCode: string; archive
     WHERE fee.writeOffMonth=:archiveMonth
       ${input.countryCode ? "AND fee.countryCode=:countryCode" : ""}
       AND fee.archived=0
+      AND internal.voidedAt IS NULL
       AND UPPER(COALESCE(NULLIF(fee.currency,''),billing.contractCurrency,''))
           <> UPPER(COALESCE(
             NULLIF(internal.reportingCurrency,''),
@@ -1014,6 +1028,7 @@ async function applyArchiveExchangeRatesLocked(input: {
     WHERE fee.writeOffMonth=:archiveMonth
       ${input.countryCode ? "AND fee.countryCode=:countryCode" : ""}
       AND fee.archived=0
+      AND internal.voidedAt IS NULL
       AND (internal.exchangeRate IS NULL OR internal.exchangeRate <= 0)
     GROUP BY fee.ledgerId,fee.countryCode,sourceCurrency,targetCurrency,procurementCurrency,startMonth
   `, { archiveMonth: input.archiveMonth, countryCode: input.countryCode });
