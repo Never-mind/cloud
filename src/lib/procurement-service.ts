@@ -17,6 +17,7 @@ import {
   SHIPMENT_TIMELINE_COLUMNS,
   type RemoteShipmentTimeline,
 } from "./remote-shipment-timeline";
+import { syncManagementFeesForPurchaseOrder } from "./management-fee-sync-service";
 
 type RequestItemRow = {
   id: string;
@@ -221,6 +222,7 @@ export async function confirmPurchaseOrder(purchaseOrderIdOrPoNo: string, actor:
   });
 
   await markPurchaseOrderRequestsAsOrdered(order, actor);
+  await syncManagementFeesForPurchaseOrder(purchaseOrderId);
   return result;
 }
 

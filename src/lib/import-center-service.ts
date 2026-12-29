@@ -11,6 +11,10 @@ import {
 import { DEFAULT_PAGE_SIZE, normalizePageSize } from "./pagination";
 import { assertPrepaymentInstanceOwnership } from "./prepayment-service";
 import { synchronizeConfirmedPurchaseOrderShipments } from "./procurement-service";
+import {
+  syncManagementFeesForInstanceContracts,
+  syncManagementFeesForPurchaseOrder,
+} from "./management-fee-sync-service";
 import type { PartyReferenceRow } from "./party-reference";
 
 type ImportJobRow = Row & {
@@ -383,6 +387,7 @@ export async function confirmImportJob(jobId: string, options: { allowConfirmed?
   let success = 0;
   let skipped = 0;
   const synchronizedPurchaseOrderIds = new Set<string>();
+  const synchronizedInstanceContracts = new Map<string, { contractNo: string; countryCode: string; deviceCode: string }>();
   const strategy = normalizeImportStrategy(preview.strategy);
   if (strategy === "overwrite-all" && !options.allowConfirmed) {
     throw new Error("覆盖已确认数据需要再次确认");
@@ -410,6 +415,14 @@ export async function confirmImportJob(jobId: string, options: { allowConfirmed?
         if (plan.key === "purchaseOrderItems" && row.purchaseOrderId) {
           synchronizedPurchaseOrderIds.add(String(row.purchaseOrderId));
         }
+        if (plan.key === "instanceContracts" && row.contractNo && row.countryCode && row.deviceCode) {
+          const key = {
+            contractNo: String(row.contractNo),
+            countryCode: String(row.countryCode),
+            deviceCode: String(row.deviceCode),
+          };
+          synchronizedInstanceContracts.set(`${key.contractNo}|${key.countryCode}|${key.deviceCode}`, key);
+        }
         success += 1;
       } catch (error) {
         failed.push({
@@ -419,6 +432,19 @@ export async function confirmImportJob(jobId: string, options: { allowConfirmed?
         });
       }
     }
+  }
+
+  try {
+    for (const purchaseOrderId of synchronizedPurchaseOrderIds) {
+      await syncManagementFeesForPurchaseOrder(purchaseOrderId);
+    }
+    await syncManagementFeesForInstanceContracts([...synchronizedInstanceContracts.values()]);
+  } catch (error) {
+    failed.push({
+      rowNumber: 0,
+      primaryKey: "管理费联动",
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 
   const status = failed.length ? "导入部分失败" : skipped ? "已导入（部分跳过）" : "已导入";

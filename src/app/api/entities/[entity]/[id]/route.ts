@@ -14,6 +14,46 @@ import { assertPurchaseItemPowerPricingStorage, persistPurchaseItemPowerPricing,
 import { getOperationRequestId, recordOperationLog } from "@/lib/operation-log";
 import { getPermissionDomainKey } from "@/lib/permission-definitions";
 import { describeExchangeRateWriteError, prepareExchangeRateWrite } from "@/lib/exchange-rate-service";
+import {
+  assertInstanceContractKeyMutable,
+  assertInstanceContractManagementFeeRecalcAllowed,
+  assertPurchaseOrderItemManagementFeeRecalcAllowed,
+  assertPurchaseOrderManagementFeeRecalcAllowed,
+  syncManagementFeesForInstanceContracts,
+  syncManagementFeesForPurchaseOrder,
+  syncManagementFeesForPurchaseOrderItems,
+} from "@/lib/management-fee-sync-service";
+
+const PURCHASE_ORDER_COST_FIELDS = ["currency"] as const;
+const PURCHASE_ORDER_ITEM_COST_FIELDS = ["currency", "taxExcludedUnitPrice", "taxSurcharge", "unitPrice"] as const;
+const INSTANCE_CONTRACT_PRICE_FIELDS = ["currency", "first24MonthPriceUSD", "next36MonthPriceUSD"] as const;
+
+function fieldsChanged(before: Row | null, after: Row, fields: readonly string[]) {
+  if (!before) return true;
+  return fields.some((field) => {
+    const left = before[field];
+    const right = after[field];
+    const leftNumber = Number(left);
+    const rightNumber = Number(right);
+    if (
+      left !== null && left !== undefined && left !== ""
+      && right !== null && right !== undefined && right !== ""
+      && Number.isFinite(leftNumber) && Number.isFinite(rightNumber)
+    ) {
+      return Math.abs(leftNumber - rightNumber) > 1e-8;
+    }
+    return String(left ?? "").trim().toUpperCase() !== String(right ?? "").trim().toUpperCase();
+  });
+}
+
+function sameInstanceContractKey(
+  left: { contractNo: string; countryCode: string; deviceCode: string },
+  right: { contractNo: string; countryCode: string; deviceCode: string },
+) {
+  return left.contractNo === right.contractNo
+    && left.countryCode === right.countryCode
+    && left.deviceCode === right.deviceCode;
+}
 
 export async function GET(_request: NextRequest, context: { params: Promise<{ entity: string; id: string }> }) {
   const { entity, id } = await context.params;
@@ -88,7 +128,33 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ ent
   }
 
   try {
-    const before = entity === "purchase-orders" || entity === "quotation-items" ? await getEntityRow(config, id) : null;
+    const before = ["purchase-orders", "purchase-order-items", "instance-contracts", "quotation-items"].includes(entity)
+      ? await getEntityRow(config, id)
+      : null;
+    const contractKey = (source: Row | null | undefined) => ({
+      contractNo: String(source?.contractNo ?? ""),
+      countryCode: String(source?.countryCode ?? ""),
+      deviceCode: String(source?.deviceCode ?? ""),
+    });
+    const previewAfter = { ...(before ?? {}), ...body } as Row;
+    const purchaseOrderItemCostChanged = entity === "purchase-order-items"
+      && fieldsChanged(before, previewAfter, PURCHASE_ORDER_ITEM_COST_FIELDS);
+    const purchaseOrderCostChanged = entity === "purchase-orders"
+      && fieldsChanged(before, previewAfter, PURCHASE_ORDER_COST_FIELDS);
+    const instanceContractPriceChanged = entity === "instance-contracts"
+      && fieldsChanged(before, previewAfter, INSTANCE_CONTRACT_PRICE_FIELDS);
+    if (purchaseOrderItemCostChanged) {
+      await assertPurchaseOrderItemManagementFeeRecalcAllowed(id);
+    } else if (purchaseOrderCostChanged) {
+      await assertPurchaseOrderManagementFeeRecalcAllowed(id);
+    } else if (instanceContractPriceChanged && before) {
+      const previousKey = contractKey(before);
+      const nextKey = contractKey({ ...before, ...body });
+      await assertInstanceContractKeyMutable(previousKey, nextKey);
+      await assertInstanceContractManagementFeeRecalcAllowed(previousKey);
+    } else if (entity === "instance-contracts" && before) {
+      await assertInstanceContractKeyMutable(contractKey(before), contractKey({ ...before, ...body }));
+    }
     const auditedBody = entity === "exchange-rates"
       ? { ...prepareExchangeRateWrite(body), ...operationFields(actor, "update") }
       : ["requests", "purchase-orders", "customer-pos", "quotations", "history-quotations"].includes(entity)
@@ -106,6 +172,20 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ ent
         poNo: body.poNo,
         oldPoNo: before.poNo,
       });
+    }
+    if (purchaseOrderItemCostChanged) {
+      await syncManagementFeesForPurchaseOrderItems([id]);
+    } else if (purchaseOrderCostChanged) {
+      await syncManagementFeesForPurchaseOrder(id);
+    } else if (
+      entity === "instance-contracts"
+      && before
+      && (instanceContractPriceChanged || !sameInstanceContractKey(contractKey(before), contractKey(row ?? previewAfter)))
+    ) {
+      await syncManagementFeesForInstanceContracts([
+        contractKey(before),
+        contractKey(row ?? { ...before, ...auditedBody }),
+      ]);
     }
     if (entity === "quotation-items") {
       const previousQuotationId = String(before?.quotationId ?? "").trim();

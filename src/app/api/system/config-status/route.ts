@@ -3,6 +3,7 @@ import { getAuthenticatedUserEmail } from "@/lib/auth";
 import { resolveFrappeEndpoint } from "@/lib/frappe-config";
 import { feishuAutoProvisionEnabled, isFeishuLoginEnabled } from "@/lib/feishu-auth-config";
 import { feishuBotEnv, isFeishuBotEnabled } from "@/lib/feishu-bot-config";
+import { getFeishuBotLlmConfig, isFeishuBotLlmEnabled } from "@/lib/feishu-bot-llm";
 import { isObsEnabled, resolveObsConfig } from "@/lib/obs-config";
 
 /**
@@ -29,6 +30,7 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     obs = { enabled: false, bucket: "", prefix: "", note: error instanceof Error ? error.message : "OBS 配置不完整" };
   }
+  const botLlmConfig = getFeishuBotLlmConfig();
 
   return NextResponse.json({
     frappe: {
@@ -54,6 +56,18 @@ export async function GET(request: NextRequest) {
         : feishuBotEnv("FEISHU_BOT_VERIFY_TOKEN")
           ? undefined
           : "缺 FEISHU_BOT_VERIFY_TOKEN，飞书事件回调无法验证",
+      llm: {
+        enabled: isFeishuBotLlmEnabled(),
+        configured: Boolean(botLlmConfig),
+        baseUrl: botLlmConfig?.baseUrl ?? "",
+        model: botLlmConfig?.model ?? "",
+        complexModel: botLlmConfig?.complexModel ?? "",
+        hint: !isFeishuBotLlmEnabled()
+          ? "FEISHU_BOT_LLM_ENABLED=0，大模型意图解析已关闭"
+          : botLlmConfig
+            ? undefined
+            : "未配置 FEISHU_BOT_LLM_API_KEY，机器人会继续使用无大模型规则解析",
+      },
     },
     crm: {
       configured: Boolean((process.env.CRM_API_BASE_URL ?? "").trim() && (process.env.CRM_API_TOKEN ?? "").trim()),

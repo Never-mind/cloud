@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleFeishuBotWebhook } from "@/lib/feishu-bot-service";
 import { isFeishuBotEnabled } from "@/lib/feishu-bot-config";
+import { getFeishuBotLlmConfig } from "@/lib/feishu-bot-llm";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,6 +16,7 @@ function scheduleTask(task?: () => Promise<void>) {
 }
 
 export async function GET() {
+  const llmConfig = getFeishuBotLlmConfig();
   return NextResponse.json({
     ok: true,
     enabled: isFeishuBotEnabled(),
@@ -22,6 +24,8 @@ export async function GET() {
       && (process.env.FEISHU_APP_SECRET ?? "").trim()
       && (process.env.FEISHU_BOT_VERIFY_TOKEN ?? "").trim()),
     encrypted: Boolean((process.env.FEISHU_BOT_ENCRYPT_KEY ?? "").trim()),
+    llmConfigured: Boolean(llmConfig),
+    llmModel: llmConfig?.model ?? "",
   });
 }
 

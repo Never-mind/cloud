@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { execute, queryRows, type Row } from "./db";
 import { feishuBotEnv, getFeishuBotConfig } from "./feishu-bot-config";
 import {
+  resolveFeishuBotLlmDecision,
+  type FeishuBotLlmDecision,
+} from "./feishu-bot-llm";
+import {
   decryptFeishuBotPayload,
   parseJsonObject,
   verifyFeishuBotSignature,
@@ -52,6 +56,7 @@ import {
   parseHuaweiCloudBatchCommand,
   resendHuaweiCloudBatchInvoices,
   resolveHuaweiCloudBatchPlan,
+  type CloudRowInvoiceIntent,
   type HuaweiCloudBatchExecutionResult,
   type HuaweiCloudBatchPlan,
   type ParsedHuaweiCloudBatch,
@@ -61,11 +66,23 @@ import {
   buildCloudReceiptConfirmationCard,
   executeCloudReceiptPlan,
   formatCloudReceiptExecutionSummary,
+  localDateInMexico,
   parseCloudReceiptIntent,
   resolveCloudReceiptPlan,
+  type CloudReceiptIntent,
   type CloudReceiptPlan,
   type CloudReceiptSelection,
 } from "./feishu-bot-cloud-receipt";
+import {
+  CRM_RECEIPT_ALLOCATION_ACTION_TYPE,
+  buildCrmReceiptAllocationConfirmationCard,
+  executeCrmReceiptAllocationPlan,
+  formatCrmReceiptAllocationExecutionResult,
+  formatCrmReceiptAllocationPreparationSummary,
+  prepareCrmReceiptAllocationPlan,
+  type CrmReceiptAllocationIntent,
+  type CrmReceiptAllocationPlan,
+} from "./feishu-bot-crm-receipt";
 import { parseBotQueryIntent, type BotQueryIntent } from "./feishu-bot-query";
 import {
   answerBotCloudPeriodQuery,
@@ -189,6 +206,209 @@ export function parseFeishuBotCommand(content: string) {
     return { kind: "project_query" as const, message };
   }
   return { kind: "unknown" as const, message };
+}
+
+export type FeishuBotCommand =
+  | ReturnType<typeof parseFeishuBotCommand>
+  | { kind: "unsupported_bi_receipt_sync"; message: string }
+  | {
+      kind: "crm_receipt_allocation_action";
+      intent: CrmReceiptAllocationIntent;
+      message: string;
+    };
+
+export function buildFeishuBotLlmCommand(
+  decision: FeishuBotLlmDecision,
+  originalMessage: string,
+  options: { today?: string } = {},
+): FeishuBotCommand | null {
+  const message = text(originalMessage);
+  const receiptDate = options.today || localDateInMexico();
+  if (decision.action === "sync_crm_receipts_and_allocate") {
+    return {
+      kind: "crm_receipt_allocation_action",
+      intent: {
+        periods: decision.periods,
+        customerQuery: decision.customerQuery,
+        message,
+      },
+      message,
+    };
+  }
+  if (decision.action === "unsupported_bi_receipt_sync") {
+    return { kind: "unsupported_bi_receipt_sync", message };
+  }
+  if (decision.action === "cancel") return { kind: "cancel_context", message };
+  if (decision.action === "help") return { kind: "help", message };
+  if (decision.action === "unknown") return { kind: "unknown", message };
+  if (decision.action === "query_project") {
+    return {
+      kind: "bot_query",
+      intent: {
+        kind: "project",
+        query: decision.projectNo || decision.projectQuery,
+        message,
+      },
+      message,
+    };
+  }
+  if (decision.action === "query_invoice") {
+    return {
+      kind: "bot_query",
+      intent: { kind: "invoice", query: decision.invoiceQuery, message },
+      message,
+    };
+  }
+  if (decision.action === "query_cloud_period") {
+    return {
+      kind: "bot_query",
+      intent: {
+        kind: "cloud_period",
+        period: decision.period,
+        customerQuery: decision.customerQuery,
+        message,
+      },
+      message,
+    };
+  }
+  if (decision.action === "query_customer") {
+    return {
+      kind: "bot_query",
+      intent: { kind: "customer", query: decision.customerQuery, message },
+      message,
+    };
+  }
+  if (decision.action === "upload_invoice") {
+    return decision.projectNo
+      ? { kind: "select_project", projectNo: decision.projectNo, message }
+      : { kind: "project_query", message: decision.projectQuery };
+  }
+  if (decision.action === "issue_invoice") {
+    const intent: LocalInvoiceIntent = {
+      mode: decision.mode,
+      projectNo: decision.projectNo,
+      projectQuery: decision.projectQuery,
+      ...(decision.amount !== undefined ? { amount: decision.amount, amountKind: decision.amountKind } : {}),
+      ...(decision.currency ? { currency: decision.currency } : {}),
+      ...(decision.taxRate !== undefined ? { taxRate: decision.taxRate } : {}),
+      ...(decision.exchangeRate !== undefined ? { exchangeRate: decision.exchangeRate } : {}),
+      ...(decision.invoiceDate ? { invoiceDate: decision.invoiceDate } : {}),
+      ...(decision.dueDate ? { dueDate: decision.dueDate } : {}),
+      ...(decision.comment ? { comment: decision.comment } : {}),
+      message,
+    };
+    return { kind: "local_invoice_action", intent, message };
+  }
+  if (decision.action === "update_cloud_receipt") {
+    const intent: CloudReceiptIntent = {
+      period: decision.period,
+      customerQuery: decision.customerQuery,
+      markCollected: decision.markCollected,
+      receiptDate: decision.receiptDate || receiptDate,
+      message,
+    };
+    return { kind: "cloud_receipt_action", intent, message };
+  }
+  if (decision.action === "issue_cloud_invoice") {
+    const intent: CloudRowInvoiceIntent = {
+      period: decision.period,
+      periods: decision.periods,
+      customerQuery: decision.customerQuery,
+      sendFile: decision.sendFile,
+      message,
+    };
+    return { kind: "huawei_cloud_row_invoice", intent, message };
+  }
+  if (decision.action === "cloud_batch") {
+    const receiptIntents: CloudReceiptIntent[] = [];
+    const invoiceIntents: CloudRowInvoiceIntent[] = [];
+    const items = decision.operations.map((operation, index) => ({
+      index: index + 1,
+      text: text(operation.type === "receipt"
+        ? `${operation.period} ${operation.customerQuery}`
+        : `${operation.periods.join("、")} ${operation.customerQuery}`),
+    }));
+    for (const operation of decision.operations) {
+      if (operation.type === "receipt") {
+        receiptIntents.push({
+          period: operation.period,
+          customerQuery: operation.customerQuery,
+          markCollected: operation.markCollected,
+          receiptDate: operation.receiptDate || receiptDate,
+          message,
+        });
+      } else {
+        invoiceIntents.push({
+          period: operation.period,
+          periods: operation.periods,
+          customerQuery: operation.customerQuery,
+          sendFile: operation.sendFile,
+          message,
+        });
+      }
+    }
+    const parsed: ParsedHuaweiCloudBatch = {
+      originalMessage: message,
+      items,
+      receiptIntents,
+      invoiceIntents,
+      unsupported: [],
+    };
+    return { kind: "huawei_cloud_batch", parsed, message };
+  }
+  return null;
+}
+
+export function enrichFeishuBotCommandWithLlm(
+  ruleCommand: ReturnType<typeof parseFeishuBotCommand>,
+  decision: FeishuBotLlmDecision,
+  originalMessage: string,
+  options: { today?: string } = {},
+): FeishuBotCommand | null {
+  if (ruleCommand.kind === "unknown") {
+    return buildFeishuBotLlmCommand(decision, originalMessage, options);
+  }
+  if (ruleCommand.kind === "project_query" && decision.action === "upload_invoice") {
+    return buildFeishuBotLlmCommand(decision, originalMessage, options);
+  }
+  if (ruleCommand.kind === "local_invoice_action" && decision.action === "issue_invoice") {
+    const llmCommand = buildFeishuBotLlmCommand(decision, originalMessage, options);
+    if (!llmCommand || llmCommand.kind !== "local_invoice_action") return null;
+    const ruleIntent = ruleCommand.intent;
+    const llmIntent = llmCommand.intent;
+    const amount = ruleIntent.amount !== undefined ? ruleIntent.amount : llmIntent.amount;
+    const amountKind = ruleIntent.amount !== undefined ? ruleIntent.amountKind : llmIntent.amountKind;
+    return {
+      kind: "local_invoice_action",
+      intent: {
+        mode: ruleIntent.mode,
+        projectNo: ruleIntent.projectNo || llmIntent.projectNo,
+        projectQuery: ruleIntent.projectNo
+          ? (ruleIntent.projectQuery || llmIntent.projectQuery)
+          : (llmIntent.projectQuery || ruleIntent.projectQuery),
+        ...(amount !== undefined ? { amount, amountKind } : {}),
+        ...(ruleIntent.currency || llmIntent.currency ? { currency: ruleIntent.currency || llmIntent.currency } : {}),
+        ...((ruleIntent.taxRate ?? llmIntent.taxRate) !== undefined
+          ? { taxRate: ruleIntent.taxRate ?? llmIntent.taxRate }
+          : {}),
+        ...((ruleIntent.exchangeRate ?? llmIntent.exchangeRate) !== undefined
+          ? { exchangeRate: ruleIntent.exchangeRate ?? llmIntent.exchangeRate }
+          : {}),
+        ...(ruleIntent.invoiceDate || llmIntent.invoiceDate
+          ? { invoiceDate: ruleIntent.invoiceDate || llmIntent.invoiceDate }
+          : {}),
+        ...(ruleIntent.dueDate || llmIntent.dueDate
+          ? { dueDate: ruleIntent.dueDate || llmIntent.dueDate }
+          : {}),
+        ...(ruleIntent.comment || llmIntent.comment
+          ? { comment: ruleIntent.comment || llmIntent.comment }
+          : {}),
+        message: text(originalMessage),
+      },
+      message: text(originalMessage),
+    };
+  }
+  return null;
 }
 
 async function getBotUser(openId: string): Promise<FeishuBotUser | null> {
@@ -413,6 +633,60 @@ async function respondTextRequired(openId: string, content: string) {
   return result;
 }
 
+function progressDelayMs(name: string, fallback: number, min: number, max: number) {
+  const parsed = Number(feishuBotEnv(name));
+  return Number.isFinite(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
+}
+
+export function scheduleFeishuBotProgressFeedback(input: {
+  openId: string;
+  sendText?: (openId: string, content: string) => Promise<unknown>;
+  firstDelayMs?: number;
+  repeatDelayMs?: number;
+}) {
+  const sendText = input.sendText ?? respondText;
+  const firstDelayMs = input.firstDelayMs
+    ?? progressDelayMs("FEISHU_BOT_PROGRESS_FIRST_DELAY_MS", 3000, 500, 30000);
+  const repeatDelayMs = input.repeatDelayMs
+    ?? progressDelayMs("FEISHU_BOT_PROGRESS_REPEAT_DELAY_MS", 20000, 500, 120000);
+  const effectiveRepeatDelayMs = Math.max(repeatDelayMs, firstDelayMs + 500);
+  let finished = false;
+
+  const sendProgress = async (content: string) => {
+    if (finished) return;
+    try {
+      await sendText(input.openId, content);
+    } catch (error) {
+      console.warn(
+        "[feishu-bot] 处理进度提示发送失败",
+        error instanceof Error ? error.message : "未知错误",
+      );
+    }
+  };
+
+  const firstTimer = setTimeout(() => {
+    void sendProgress("已收到，正在处理，请稍候。处理完成后会在这里发送结果。");
+  }, firstDelayMs);
+  (firstTimer as { unref?: () => void }).unref?.();
+
+  const repeatTimer = setTimeout(() => {
+    void sendProgress("仍在处理中，请稍候…");
+  }, effectiveRepeatDelayMs);
+  (repeatTimer as { unref?: () => void }).unref?.();
+
+  return {
+    async sendNow(content: string) {
+      clearTimeout(firstTimer);
+      await sendProgress(content);
+    },
+    finish() {
+      finished = true;
+      clearTimeout(firstTimer);
+      clearTimeout(repeatTimer);
+    },
+  };
+}
+
 async function createPendingCloudReceiptAction(input: {
   eventId: string;
   messageId: string;
@@ -444,6 +718,49 @@ async function createPendingCloudReceiptAction(input: {
   const sent = await sendFeishuCardToUser(
     input.openId,
     buildCloudReceiptConfirmationCard(input.plan, token),
+  );
+  if (!sent.ok) {
+    await execute(
+      "UPDATE merge_common_feishu_bot_actions SET status='failed',error=:error,completedAt=CURRENT_TIMESTAMP WHERE id=:id",
+      { id: actionId, error: sent.error.slice(0, 990) },
+    );
+    throw new Error(`确认卡片发送失败：${sent.error}`);
+  }
+  await setEventStatus(input.eventId, "confirmation");
+  return actionId;
+}
+
+async function createPendingCrmReceiptAllocationAction(input: {
+  eventId: string;
+  messageId: string;
+  openId: string;
+  chatId: string;
+  plan: CrmReceiptAllocationPlan;
+  ttlMinutes: number;
+}) {
+  const actionId = randomUUID();
+  const token = randomUUID();
+  const expiresAt = new Date(Date.now() + input.ttlMinutes * 60_000);
+  await execute(
+    `INSERT INTO merge_common_feishu_bot_actions
+      (id,token,actionType,eventId,messageId,senderOpenId,chatId,status,payloadJson,expiresAt)
+     VALUES
+      (:id,:token,:actionType,:eventId,:messageId,:openId,:chatId,'needs_confirmation',:payloadJson,:expiresAt)`,
+    {
+      id: actionId,
+      token,
+      actionType: CRM_RECEIPT_ALLOCATION_ACTION_TYPE,
+      eventId: input.eventId,
+      messageId: input.messageId,
+      openId: input.openId,
+      chatId: input.chatId,
+      payloadJson: JSON.stringify(input.plan),
+      expiresAt,
+    },
+  );
+  const sent = await sendFeishuCardToUser(
+    input.openId,
+    buildCrmReceiptAllocationConfirmationCard(input.plan, token),
   );
   if (!sent.ok) {
     await execute(
@@ -1056,15 +1373,16 @@ async function handleBotQuery(input: {
   await setEventStatus(input.eventId, "completed");
 }
 
-async function handleTextMessage(input: {
+async function handleTextMessageCore(input: {
   eventId: string;
   messageId: string;
   openId: string;
   chatId: string;
   content: string;
   config: ReturnType<typeof getFeishuBotConfig>;
+  progress?: ReturnType<typeof scheduleFeishuBotProgressFeedback>;
 }) {
-  const command = parseFeishuBotCommand(input.content);
+  let command: FeishuBotCommand = parseFeishuBotCommand(input.content);
   if (command.kind === "test") {
     await respondText(
       input.openId,
@@ -1075,7 +1393,7 @@ async function handleTextMessage(input: {
   }
   if (command.kind === "help") {
     await respondText(input.openId,
-      "用法：\n1. 查询业务：可发「查询极兔巡检项目」「查一下发票 WZ-202610-0001」「查询华为云2026年10月Hengshan的开票和收款情况」「查询客户Hengshan」；\n2. 录入成本发票：先发发票文件，再回复项目名称、简称或PJ编号；也可先说「把下一张发票录到极兔2台交换机采购」；\n3. 集采开票：发送「给极兔巡检本地开一张发票，金额101 CNY」，或发送「给极兔巡检走飞书审批开票，金额101 USD」；\n4. 华为云支持多账期本地开票：例如「2026年9月至10月的Hengshan华为云使用本地开票，开票后发我」；\n5. 华为云可发编号多行指令，例如：\n「帮我在华为云做以下操作\n1、2026年10月hengshan登记为已收款，金额按发票金额来\n2、2026年10月llama使用本地开票并将发票发给我」；\n6. 项目匹配到多个时回复候选序号；\n7. 所有写操作和审批发起都需要在确认卡片点击确认。",
+      "用法：\n1. 查询业务：可发「查询极兔巡检项目」「查一下发票 WZ-202610-0001」「查询华为云2026年10月Hengshan的开票和收款情况」「查询客户Hengshan」；\n2. 录入成本发票：先发发票文件，再回复项目名称、简称或PJ编号；也可先说「把下一张发票录到极兔2台交换机采购」；\n3. 集采开票：发送「给极兔巡检本地开一张发票，金额101 CNY」，或发送「给极兔巡检走飞书审批开票，金额101 USD」；\n4. 华为云支持多账期本地开票：例如「2026年9月至10月的Hengshan华为云使用本地开票，开票后发我」；\n5. CRM/BI 回款同步分摊：例如「从CRM同步2026年10月Hengshan的回款，并按建议分摊到账单实收」，先生成预览，确认后才写入；\n6. 华为云可发编号多行指令，例如：\n「帮我在华为云做以下操作\n1、2026年10月hengshan登记为已收款，金额按发票金额来\n2、2026年10月llama使用本地开票并将发票发给我」；\n7. 项目匹配到多个时回复候选序号；\n8. 所有写操作和审批发起都需要在确认卡片点击确认。",
     );
     await setEventStatus(input.eventId, "completed");
     return;
@@ -1089,6 +1407,72 @@ async function handleTextMessage(input: {
 
   const user = await getBotUser(input.openId);
   if (!user) throw new Error("当前飞书账号尚未绑定Cloud业务系统账号，请先在系统中完成绑定");
+  if (
+    command.kind === "unknown"
+    || command.kind === "project_query"
+    || command.kind === "local_invoice_action"
+  ) {
+    const today = localDateInMexico();
+    try {
+      const resolved = await resolveFeishuBotLlmDecision(input.content, {
+        today,
+      });
+      if (resolved) {
+        const llmCommand = enrichFeishuBotCommandWithLlm(command, resolved.decision, input.content, {
+          today,
+        });
+        if (llmCommand) {
+          command = llmCommand;
+          console.info("[feishu-bot] 大模型意图解析", {
+            action: resolved.decision.action,
+            confidence: resolved.decision.confidence,
+            model: resolved.model,
+          });
+        }
+      }
+    } catch (error) {
+      console.warn(
+        "[feishu-bot] 大模型意图解析失败，已回退规则流程",
+        error instanceof Error ? error.message : "未知错误",
+      );
+    }
+  }
+  if (command.kind === "crm_receipt_allocation_action") {
+    await requireModulePermission(
+      user,
+      "huawei-cloud",
+      "update",
+      "你的系统账号没有华为云对账的修改权限，不能同步并分摊回款",
+    );
+    const periodLabel = command.intent.periods
+      .map((period) => `${period.slice(0, 4)}-${period.slice(4, 6)}`)
+      .join("、");
+    await input.progress?.sendNow(
+      `已收到，正在从 CRM/BI 同步 ${periodLabel} 回款并生成「${command.intent.customerQuery}」分摊预览，请稍候…`,
+    );
+    const preparation = await prepareCrmReceiptAllocationPlan({
+      periods: command.intent.periods,
+      customerQuery: command.intent.customerQuery,
+      actor: user,
+    });
+    if (preparation.plan.items.length) {
+      await createPendingCrmReceiptAllocationAction({
+        eventId: input.eventId,
+        messageId: input.messageId,
+        openId: input.openId,
+        chatId: input.chatId,
+        plan: preparation.plan,
+        ttlMinutes: input.config.actionTtlMinutes,
+      });
+      return;
+    }
+    await respondText(
+      input.openId,
+      formatCrmReceiptAllocationPreparationSummary(preparation, input.config.baseUrl),
+    );
+    await setEventStatus(input.eventId, "completed");
+    return;
+  }
   if (command.kind === "bot_query") {
     await handleBotQuery({
       eventId: input.eventId,
@@ -1097,6 +1481,14 @@ async function handleTextMessage(input: {
       config: input.config,
       user,
     });
+    return;
+  }
+  if (command.kind === "unsupported_bi_receipt_sync") {
+    await respondText(
+      input.openId,
+      "已收到。这个 CRM/BI 请求缺少明确的月份或客户，或属于机器人尚未开放的 CRM 写入操作，因此没有修改任何数据。\n目前可发送例如：「从 CRM 同步 2026年10月 Hengshan 的回款，并按系统建议分摊到账单实收」，机器人会先同步，再展示分摊确认卡片，确认后才写入。\n也可以在「华为云对账 → 账期发票（CRM）」页面手工同步和分摊。",
+    );
+    await setEventStatus(input.eventId, "completed");
     return;
   }
   if (command.kind === "huawei_cloud_batch" || command.kind === "huawei_cloud_row_invoice") {
@@ -1179,6 +1571,22 @@ async function handleTextMessage(input: {
     conversation,
     config: input.config,
   });
+}
+
+async function handleTextMessage(input: {
+  eventId: string;
+  messageId: string;
+  openId: string;
+  chatId: string;
+  content: string;
+  config: ReturnType<typeof getFeishuBotConfig>;
+}) {
+  const progress = scheduleFeishuBotProgressFeedback({ openId: input.openId });
+  try {
+    await handleTextMessageCore({ ...input, progress });
+  } finally {
+    progress.finish();
+  }
 }
 
 function parseFileContent(content: string) {
@@ -1926,8 +2334,44 @@ async function processCardActionById(id: string) {
   const isInvoiceIssueAction = text(action.actionType) === LOCAL_INVOICE_ACTION_TYPE;
   const isCloudReceiptAction = text(action.actionType) === CLOUD_RECEIPT_ACTION_TYPE;
   const isCloudBatchAction = text(action.actionType) === HUAWEI_CLOUD_BATCH_ACTION_TYPE;
+  const isCrmReceiptAllocationAction = text(action.actionType) === CRM_RECEIPT_ALLOCATION_ACTION_TYPE;
   try {
     const user = await requireBotUser(openId);
+    if (isCrmReceiptAllocationAction) {
+      await requireModulePermission(
+        user,
+        "huawei-cloud",
+        "update",
+        "你的系统账号没有华为云对账的修改权限，不能确认回款分摊",
+      );
+      const plan = parseJsonObject(action.payloadJson) as CrmReceiptAllocationPlan | null;
+      if (!plan || plan.actionType !== CRM_RECEIPT_ALLOCATION_ACTION_TYPE) {
+        throw new Error("待确认的 CRM 回款分摊计划无效");
+      }
+      const result = await executeCrmReceiptAllocationPlan({
+        plan,
+        actor: user,
+        actionId: id,
+      });
+      const status = result.ok ? "completed" : "failed";
+      const error = result.ok ? null : result.errors.join("；").slice(0, 990) || "回款分摊未完成";
+      await execute(
+        `UPDATE merge_common_feishu_bot_actions
+            SET status=:status,resultJson=:resultJson,error=:error,
+                completedAt=CASE WHEN :status IN ('completed','failed') THEN CURRENT_TIMESTAMP ELSE completedAt END
+          WHERE id=:id`,
+        { id, status, resultJson: JSON.stringify(result), error },
+      );
+      await execute(
+        "UPDATE merge_common_feishu_bot_events SET status=:status,error=:error,completedAt=CURRENT_TIMESTAMP WHERE id=:eventId",
+        { eventId: text(action.eventId), status: result.ok ? "completed" : "failed", error },
+      );
+      await respondText(
+        openId,
+        formatCrmReceiptAllocationExecutionResult(result, getFeishuBotConfig().baseUrl),
+      );
+      return;
+    }
     if (isInvoiceIssueAction) {
       const issuePlan = parseJsonObject(action.payloadJson) as LocalInvoiceIssuePlan | null;
       if (issuePlan?.mode === "approval") {
@@ -2246,7 +2690,9 @@ async function processCardActionById(id: string) {
   } catch (error) {
     const message = error instanceof Error
       ? error.message
-      : isCloudBatchAction ? "华为云操作失败" : isInvoiceIssueAction ? "本地开票失败" : isCloudReceiptAction ? "华为云对账操作失败" : "成本发票录入失败";
+      : isCrmReceiptAllocationAction
+        ? "CRM 回款分摊失败"
+        : isCloudBatchAction ? "华为云操作失败" : isInvoiceIssueAction ? "本地开票失败" : isCloudReceiptAction ? "华为云对账操作失败" : "成本发票录入失败";
     if (isCloudBatchAction) {
       const status = text(action.resultInvoiceId) ? "issued_send_failed" : "failed";
       await execute(
@@ -2316,6 +2762,20 @@ async function processCardActionById(id: string) {
         { eventId: text(action.eventId), error: message.slice(0, 990) },
       );
       await respondText(openId, `华为云对账操作失败：${message}`);
+      throw error;
+    }
+    if (isCrmReceiptAllocationAction) {
+      await execute(
+        `UPDATE merge_common_feishu_bot_actions
+            SET status='failed',error=:error,completedAt=CURRENT_TIMESTAMP
+          WHERE id=:id`,
+        { id, error: message.slice(0, 990) },
+      );
+      await execute(
+        "UPDATE merge_common_feishu_bot_events SET status='failed',error=:error,completedAt=CURRENT_TIMESTAMP WHERE id=:eventId",
+        { eventId: text(action.eventId), error: message.slice(0, 990) },
+      );
+      await respondText(openId, `CRM 回款分摊失败：${message}`);
       throw error;
     }
     if (/已经录入|已存在/.test(message)) {
@@ -2420,6 +2880,7 @@ async function acceptCardAction(payload: Record<string, unknown>) {
     "cancel_cost_invoice",
     "confirm_cloud_action",
     "confirm_cloud_batch",
+    "confirm_crm_receipt_allocation",
     "confirm_local_invoice",
     "sync_approval_status",
     "resend_invoice_file",
@@ -2438,7 +2899,10 @@ async function acceptCardAction(payload: Record<string, unknown>) {
   const isCloudReceiptAction = actionType === CLOUD_RECEIPT_ACTION_TYPE;
   const isInvoiceIssueAction = actionType === LOCAL_INVOICE_ACTION_TYPE;
   const isCloudBatchAction = actionType === HUAWEI_CLOUD_BATCH_ACTION_TYPE;
-  const validTypeActions = isCloudReceiptAction
+  const isCrmReceiptAllocationAction = actionType === CRM_RECEIPT_ALLOCATION_ACTION_TYPE;
+  const validTypeActions = isCrmReceiptAllocationAction
+    ? ["confirm_crm_receipt_allocation", "cancel_bot_action"]
+    : isCloudReceiptAction
     ? ["confirm_cloud_action", "cancel_bot_action"]
     : isCloudBatchAction
       ? ["confirm_cloud_batch", "resend_invoice_file", "cancel_bot_action"]
@@ -2519,6 +2983,9 @@ async function acceptCardAction(payload: Record<string, unknown>) {
   if (isCloudBatchAction && ["issued_send_failed", "failed"].includes(text(record.status))) {
     return { status: 200, body: { toast: { type: "warning", content: "该操作已有执行结果，请使用结果卡片查看或重新发送PDF" } } };
   }
+  if (isCrmReceiptAllocationAction && text(record.status) === "failed") {
+    return { status: 200, body: { toast: { type: "warning", content: "该回款分摊已有执行结果，请查看消息或重新发起" } } };
+  }
   if (["cancelled", "expired"].includes(text(record.status))) {
     return { status: 200, body: { toast: { type: "warning", content: "该操作已取消或过期" } } };
   }
@@ -2543,7 +3010,9 @@ async function acceptCardAction(payload: Record<string, unknown>) {
     );
     await respondText(
       openId,
-      isCloudReceiptAction
+      isCrmReceiptAllocationAction
+        ? "已取消本次 CRM 回款分摊。"
+        : isCloudReceiptAction
         ? "已取消本次华为云对账操作。"
         : isCloudBatchAction
           ? "已取消本次华为云操作。"
@@ -2554,7 +3023,9 @@ async function acceptCardAction(payload: Record<string, unknown>) {
     return { status: 200, body: { toast: { type: "success", content: "已取消" } } };
   }
   let selectionJson: string | null = null;
-  if (isCloudReceiptAction) {
+  if (isCrmReceiptAllocationAction) {
+    selectionJson = JSON.stringify({ mode: "execute" });
+  } else if (isCloudReceiptAction) {
     const scope = text(value.scope) === "row" ? "row" : "all";
     const rowId = text(value.rowId);
     if (scope === "row" && !rowId) {
@@ -2577,13 +3048,15 @@ async function acceptCardAction(payload: Record<string, unknown>) {
     body: {
       toast: {
         type: "info",
-        content: isCloudReceiptAction
+        content: isCrmReceiptAllocationAction
+          ? "正在按预览结果分摊回款并更新账单实收，请稍候"
+          : isCloudReceiptAction
           ? "正在更新华为云对账，请稍候"
           : isCloudBatchAction
-            ? "正在执行华为云操作并发送发票PDF，请稍候"
+          ? "正在执行华为云操作并发送发票PDF，请稍候"
           : isInvoiceIssueAction
-            ? "正在开票并发送PDF，请稍候"
-            : "正在录入成本发票，请稍候",
+          ? "正在开票并发送PDF，请稍候"
+          : "正在录入成本发票，请稍候",
       },
     },
     task: () => processCardActionById(text(record.id)),

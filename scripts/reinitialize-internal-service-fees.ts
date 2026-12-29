@@ -1,5 +1,7 @@
 import { loadEnvConfig } from "@next/env";
 import ExcelJS from "exceljs";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { closeDb, execute as dbExecute, queryRows as dbQuery, type Row } from "../src/lib/db";
 import { currentPeriodMonth, resolveExchangeRate } from "../src/lib/exchange-rate-service";
 import { feeBulkMutation, feeExecute, feeQuery, withInternalFeeTransaction } from "../src/lib/internal-service-fee-db";
@@ -11,6 +13,7 @@ import { calculateJcTotals, contractMonth, jcComponentId, projectJcMonths } from
 loadEnvConfig(process.cwd());
 
 const defaultWorkbook = "C:/Users/wgx/Desktop/管理费/管理服务费.xlsx";
+const defaultSheet = "设备台账";
 const systemActor = "system@management-fee-reinit";
 
 type Ledger = Row & {
@@ -107,6 +110,26 @@ type WorkbookPricing = {
   selectedAuBatches: Set<string>;
 };
 
+type DraftCategory = "实例" | "备件" | "JC";
+
+type DraftGeneratedRow = {
+  sourceRow: number;
+  sequence: string;
+  category: DraftCategory;
+  countryCode: string;
+  deviceCode: string;
+  modelCode: string;
+  quantity: number;
+  targetTotal: number;
+  monthlyValues: Record<string, number>;
+};
+
+type ManagementFeeDraft = {
+  historyCutoff: string;
+  generated: DraftGeneratedRow[];
+  pending: Array<Record<string, unknown>>;
+};
+
 function argValue(name: string) {
   const prefix = `--${name}=`;
   return process.argv.find((argument) => argument.startsWith(prefix))?.slice(prefix.length) ?? "";
@@ -201,6 +224,34 @@ function roundMoney(value: number) {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+async function readManagementFeeDraft(path: string): Promise<ManagementFeeDraft> {
+  const parsed = JSON.parse(await readFile(path, "utf8")) as ManagementFeeDraft;
+  if (parsed.historyCutoff !== "2026-10") throw new Error(`初始化草稿历史截止月不正确：${parsed.historyCutoff}`);
+  if (!Array.isArray(parsed.generated) || !parsed.generated.length) throw new Error("初始化草稿没有 generated 明细");
+  const sourceRows = new Set<number>();
+  for (const row of parsed.generated) {
+    if (!Number.isInteger(row.sourceRow) || row.sourceRow <= 0) throw new Error(`初始化草稿来源行不正确：${row.sourceRow}`);
+    if (sourceRows.has(row.sourceRow)) throw new Error(`初始化草稿来源行重复：${row.sourceRow}`);
+    sourceRows.add(row.sourceRow);
+    const months = Object.entries(row.monthlyValues ?? {});
+    if (!months.length) throw new Error(`初始化草稿 ${row.sequence} 没有月度金额`);
+    const invalidMonth = months.find(([month, amount]) => !/^\d{4}-\d{2}$/.test(month) || !Number.isFinite(Number(amount)));
+    if (invalidMonth) throw new Error(`初始化草稿 ${row.sequence} 存在无效月份或金额：${invalidMonth[0]}`);
+    const planned = roundMoney(months.reduce((total, [, amount]) => total + Number(amount), 0));
+    if (Math.abs(planned - roundMoney(Number(row.targetTotal))) > 0.02) {
+      throw new Error(`初始化草稿 ${row.sequence} 月度合计 ${planned} 与目标 ${row.targetTotal} 不一致`);
+    }
+  }
+  const categoryCounts = parsed.generated.reduce<Record<string, number>>((result, row) => {
+    result[row.category] = (result[row.category] ?? 0) + 1;
+    return result;
+  }, {});
+  if (categoryCounts["实例"] !== 328 || categoryCounts["备件"] !== 21 || categoryCounts["JC"] !== 34) {
+    throw new Error(`初始化草稿分类条数异常：${JSON.stringify(categoryCounts)}`);
+  }
+  return parsed;
+}
+
 function monthValue(value: unknown) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
   return String(value ?? "").slice(0, 10);
@@ -211,11 +262,13 @@ async function readWorkbookPricing(
   ledgers: Ledger[],
   initializeBefore: string,
   auOnly: boolean,
+  sheetName: string,
+  draftSourceRows: Set<number>,
 ): Promise<WorkbookPricing> {
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.readFile(path);
-  const sheet = workbook.worksheets[0];
-  if (!sheet) throw new Error("附件中没有工作表");
+  const sheet = workbook.getWorksheet(sheetName);
+  if (!sheet) throw new Error(`附件中未找到工作表“${sheetName}”`);
   const selectedAuBatches = new Set<string>();
   if (auOnly) {
     for (let rowNumber = 5; rowNumber <= sheet.rowCount; rowNumber += 1) {
@@ -274,7 +327,7 @@ async function readWorkbookPricing(
     if (!sequence) continue;
     if (auOnly && !selectedAuBatches.has(baseBatchName(sequence))) continue;
     const startMonth = workbookMonth(row, 45);
-    if (startMonth && startMonth >= initializeBefore) {
+    if (startMonth && startMonth >= initializeBefore && !draftSourceRows.has(rowNumber)) {
       skippedByInitializationCutoff += 1;
       continue;
     }
@@ -475,9 +528,7 @@ async function readWorkbookPricing(
         ? [[ledgerId, match.selectedRow.rowNumber] as const]
         : []),
     ),
-    attachmentOnlyRows: matching.unusedAttachmentRows.filter((row) =>
-      [...(historyByRow.get(row.rowNumber)?.keys() ?? [])].some((month) => month <= "2026-10-01"),
-    ),
+    attachmentOnlyRows: matching.unusedAttachmentRows,
     skippedByInitializationCutoff,
     selectedAuBatches,
   };
@@ -1504,6 +1555,383 @@ async function applyInstanceHistoryAndRemainder(
   };
 }
 
+async function applyApprovedDraftSchedules(
+  pricing: WorkbookPricing,
+  cutoffMonth: string,
+  attachmentOnlyLedgers: Map<string, number>,
+  draft: ManagementFeeDraft,
+) {
+  const jcComponents = await feeQuery<Row>(`
+    SELECT c.id,c.ledgerId,c.batchName,c.deviceCode,c.approvedTotalReporting,c.ruleTotalReporting,
+           c.approvedTotal,c.ruleTotal,c.fixedAdjustment,c.fixedAdjustmentReporting,
+           source.modelCode,source.quantity,DATE_FORMAT(source.startMonth,'%Y-%m-%d') AS startMonth
+      FROM merge_power_internalservicejccomponents c
+      INNER JOIN internalserviceledgers source ON source.ledgerId=c.ledgerId
+  `);
+  const jcMatching = buildManagementFeeMatches(
+    jcComponents.map((component) => ({
+      ledgerId: String(component.id),
+      batchName: String(component.batchName ?? ""),
+      deviceCode: String(component.deviceCode ?? ""),
+      modelCode: String(component.modelCode ?? ""),
+      quantity: Number(component.quantity ?? 0),
+      startMonth: String(component.startMonth ?? ""),
+      exchangeRate: 1,
+      procurementCostUsd: 0,
+      first24MonthPrice: 0,
+      next36MonthPrice: 0,
+      contractRevenueIncludingTaxUsd: 0,
+      contractRevenueExcludingTaxUsd: 0,
+      internalServiceFeeReportingTotal: Number(component.approvedTotalReporting ?? component.ruleTotalReporting ?? 0),
+    })),
+    pricing.jcRows,
+    "jc",
+  );
+
+  const sourceRowTargets = new Map<number, { ledgerId: string; kind: "ledger" | "jc_component" }>();
+  const addMapping = (sourceRow: number, ledgerId: string, kind: "ledger" | "jc_component") => {
+    const existing = sourceRowTargets.get(sourceRow);
+    if (existing && (existing.ledgerId !== ledgerId || existing.kind !== kind)) {
+      throw new Error(`来源行 ${sourceRow} 匹配到了多个管理费目标：${existing.ledgerId} / ${ledgerId}`);
+    }
+    sourceRowTargets.set(sourceRow, { ledgerId, kind });
+  };
+  for (const [ledgerId, sourceRow] of pricing.ledgerAttachmentRows) addMapping(sourceRow, ledgerId, "ledger");
+  for (const [ledgerId, sourceRow] of attachmentOnlyLedgers) addMapping(sourceRow, ledgerId, "ledger");
+  for (const [componentId, match] of jcMatching.matches) addMapping(match.selectedRow.rowNumber, componentId, "jc_component");
+  for (const spare of pricing.spares) {
+    addMapping(spare.rowNumber, `ISF-SPARE-${spare.countryCode}-${String(spare.rowNumber).padStart(3, "0")}`, "ledger");
+  }
+
+  const draftBySourceRow = new Map(draft.generated.map((row) => [row.sourceRow, row]));
+  const unmappedDraftRows = draft.generated.filter((row) => !sourceRowTargets.has(row.sourceRow));
+  if (unmappedDraftRows.length) {
+    throw new Error(`草稿中有 ${unmappedDraftRows.length} 条未匹配到系统台账：${unmappedDraftRows.slice(0, 20).map((row) => `${row.sourceRow}/${row.sequence}`).join("、")}`);
+  }
+  const extraMappings = [...sourceRowTargets.keys()].filter((sourceRow) => !draftBySourceRow.has(sourceRow));
+  if (extraMappings.length) {
+    throw new Error(`系统匹配中多出 ${extraMappings.length} 条草稿不存在的来源行：${extraMappings.slice(0, 20).join("、")}`);
+  }
+  if (sourceRowTargets.size !== draft.generated.length) {
+    throw new Error(`来源行映射 ${sourceRowTargets.size} 条，与草稿 ${draft.generated.length} 条不一致`);
+  }
+
+  const mappedLedgerIds = [...new Set([...sourceRowTargets.values()].map((target) => target.ledgerId))];
+  const [templates, ledgerRows, componentRows] = await Promise.all([
+    feeQuery<Row>(`
+      SELECT * FROM monthlyinternalservicefees
+       WHERE ledgerId IN (:mappedLedgerIds)
+       ORDER BY ledgerId,monthIndex
+    `, { mappedLedgerIds }),
+    feeQuery<Row>(`
+      SELECT * FROM internalserviceledgers WHERE ledgerId IN (:mappedLedgerIds)
+    `, { mappedLedgerIds }),
+    feeQuery<Row>(`
+      SELECT * FROM merge_power_internalservicejccomponents WHERE id IN (:mappedLedgerIds)
+    `, { mappedLedgerIds }),
+  ]);
+  const templateByLedger = new Map<string, Row>();
+  for (const row of templates) {
+    const ledgerId = String(row.ledgerId);
+    if (!templateByLedger.has(ledgerId)) templateByLedger.set(ledgerId, row);
+  }
+  const ledgerById = new Map(ledgerRows.map((row) => [String(row.ledgerId), row]));
+  const componentById = new Map(componentRows.map((row) => [String(row.id), row]));
+  const missingTemplates = mappedLedgerIds.filter((ledgerId) => !templateByLedger.has(ledgerId));
+  if (missingTemplates.length) {
+    throw new Error(`以下管理费目标缺少可复用的月度模板：${missingTemplates.slice(0, 20).join("、")}`);
+  }
+
+  const scheduleRows = draft.generated.flatMap((draftRow) => {
+    const target = sourceRowTargets.get(draftRow.sourceRow)!;
+    const template = templateByLedger.get(target.ledgerId)!;
+    const months = Object.entries(draftRow.monthlyValues).sort(([left], [right]) => left.localeCompare(right));
+    return months.map(([month, rawAmount], index) => ({
+      sourceRow: draftRow.sourceRow,
+      ledgerId: target.ledgerId,
+      kind: target.kind,
+      category: draftRow.category,
+      sequence: draftRow.sequence,
+      countryCode: draftRow.countryCode || String(template.countryCode ?? ""),
+      deviceCode: draftRow.deviceCode || String(template.deviceCode ?? ""),
+      modelCode: draftRow.modelCode || String(template.modelCode ?? ""),
+      quantity: Number(draftRow.quantity || template.quantity || 0),
+      month,
+      monthIndex: index + 1,
+      amount: roundMoney(Number(rawAmount)),
+      template,
+    }));
+  });
+
+  // Keep every item's 60-month total exact after database two-decimal rounding.
+  for (const draftRow of draft.generated) {
+    const target = sourceRowTargets.get(draftRow.sourceRow)!;
+    const rows = scheduleRows.filter((row) => row.ledgerId === target.ledgerId && row.sourceRow === draftRow.sourceRow);
+    const expected = roundMoney(Number(draftRow.targetTotal));
+    const current = roundMoney(rows.reduce((total, row) => total + row.amount, 0));
+    const difference = roundMoney(expected - current);
+    if (difference) {
+      const adjusted = rows.reduce((largest, row) => Math.abs(row.amount) > Math.abs(largest.amount) ? row : largest, rows[0]);
+      adjusted.amount = roundMoney(adjusted.amount + difference);
+    }
+  }
+
+  // Keep the historical country-month snapshot total exact to the approved source after row rounding.
+  const cutoff = `${cutoffMonth}-01`;
+  const historicalGroups = new Map<string, typeof scheduleRows>();
+  for (const row of scheduleRows) {
+    if (`${row.month}-01` > cutoff) continue;
+    const key = `${row.countryCode}|${row.month}`;
+    historicalGroups.set(key, [...(historicalGroups.get(key) ?? []), row]);
+  }
+  for (const [key, rows] of historicalGroups) {
+    const [countryCode, month] = key.split("|");
+    const expected = roundMoney(draft.generated
+      .filter((row) => row.countryCode === countryCode)
+      .reduce((total, row) => total + Number(row.monthlyValues[month] ?? 0), 0));
+    const current = roundMoney(rows.reduce((total, row) => total + row.amount, 0));
+    const difference = roundMoney(expected - current);
+    if (difference) {
+      const adjusted = rows.reduce((largest, row) => Math.abs(row.amount) > Math.abs(largest.amount) ? row : largest, rows[0]);
+      adjusted.amount = roundMoney(adjusted.amount + difference);
+    }
+  }
+
+  await feeExecute("DELETE FROM monthlyinternalservicefees");
+  await feeExecute("DELETE FROM merge_power_internalservicejcmonths");
+
+  const monthlyFields = [
+    "id", "ledgerId", "writeOffMonth", "monthIndex", "countryCode", "batchName", "requestNo", "poNo",
+    "deviceCode", "modelCode", "nameEn", "supplierId", "undertakingUnitId", "customerId", "quantity",
+    "currency", "internalServiceFeeAmount", "reportingCurrency", "exchangeRate",
+    "internalServiceFeeReportingAmount", "sourceType", "adjustmentNo", "archived",
+  ];
+  const monthlyValues = scheduleRows.map((row) => {
+    const template = row.template;
+    const exchangeRate = Number(template.exchangeRate ?? 1) || 1;
+    const originalAmount = roundMoney(row.amount * exchangeRate);
+    const historical = `${row.month}-01` <= cutoff;
+    const sourceType = row.category === "JC"
+      ? historical ? "jc_history" : "jc"
+      : row.category === "备件"
+        ? historical ? "spare_history" : "spare"
+        : historical ? "history_registered" : "auto";
+    return [
+      `ISF-D${createHash("sha1").update(`${row.ledgerId}|${row.month}`).digest("hex").slice(0, 24)}`,
+      row.ledgerId,
+      `${row.month}-01`,
+      row.monthIndex,
+      row.countryCode,
+      row.sequence,
+      String(template.requestNo ?? ""),
+      String(template.poNo ?? ""),
+      row.deviceCode,
+      row.modelCode,
+      row.sequence,
+      String(template.supplierId ?? ""),
+      String(template.undertakingUnitId ?? ""),
+      String(template.customerId ?? ""),
+      row.quantity,
+      String(template.currency ?? "USD"),
+      originalAmount,
+      "USD",
+      exchangeRate,
+      row.amount,
+      sourceType,
+      String(template.adjustmentNo ?? ""),
+      0,
+    ];
+  });
+  for (let offset = 0; offset < monthlyValues.length; offset += 5000) {
+    await feeBulkMutation(`
+      INSERT INTO monthlyinternalservicefees (${monthlyFields.join(",")})
+      VALUES ?
+    `, monthlyValues.slice(offset, offset + 5000));
+  }
+
+  const ledgerUpdates: Row[] = [];
+  const componentUpdates: Row[] = [];
+  for (const draftRow of draft.generated) {
+    const target = sourceRowTargets.get(draftRow.sourceRow)!;
+    const rows = scheduleRows.filter((row) => row.sourceRow === draftRow.sourceRow);
+    const template = templateByLedger.get(target.ledgerId)!;
+    const exchangeRate = Number(template.exchangeRate ?? 1) || 1;
+    const historyReporting = roundMoney(rows.filter((row) => `${row.month}-01` <= cutoff).reduce((total, row) => total + row.amount, 0));
+    const futureReporting = roundMoney(rows.filter((row) => `${row.month}-01` > cutoff).reduce((total, row) => total + row.amount, 0));
+    const historyOriginal = roundMoney(historyReporting * exchangeRate);
+    const totalOriginal = roundMoney(Number(draftRow.targetTotal) * exchangeRate);
+    const update = {
+      ledgerId: target.ledgerId,
+      startMonth: `${rows[0].month}-01`,
+      internalServiceFeeTotal: totalOriginal,
+      internalServiceFeeReportingTotal: roundMoney(Number(draftRow.targetTotal)),
+      archivedAmount: historyOriginal,
+      remainingAmount: roundMoney(totalOriginal - historyOriginal),
+      futureReporting,
+      exchangeRate,
+    };
+    if (target.kind === "ledger") ledgerUpdates.push(update);
+    else componentUpdates.push(update);
+    if (target.kind === "jc_component") {
+      const component = componentById.get(target.ledgerId);
+      const ruleTotal = Number(component?.ruleTotal ?? 0);
+      const ruleTotalReporting = Number(component?.ruleTotalReporting ?? 0);
+      componentUpdates[componentUpdates.length - 1] = {
+        ...update,
+        approvedTotal: totalOriginal,
+        approvedTotalReporting: roundMoney(Number(draftRow.targetTotal)),
+        fixedAdjustment: roundMoney(totalOriginal - ruleTotal),
+        fixedAdjustmentReporting: roundMoney(Number(draftRow.targetTotal) - ruleTotalReporting),
+      };
+    }
+  }
+  for (const update of ledgerUpdates) {
+    await feeExecute(`
+      UPDATE internalserviceledgers
+         SET startMonth=:startMonth,internalServiceFeeTotal=:internalServiceFeeTotal,
+             internalServiceFeeReportingTotal=:internalServiceFeeReportingTotal,
+             archivedAmount=:archivedAmount,remainingAmount=:remainingAmount,
+             unallocatedAmount=0
+       WHERE ledgerId=:ledgerId
+    `, update);
+  }
+  for (const update of componentUpdates) {
+    await feeExecute(`
+      UPDATE merge_power_internalservicejccomponents
+         SET approvedTotal=:approvedTotal,approvedTotalReporting=:approvedTotalReporting,
+             fixedAdjustment=:fixedAdjustment,fixedAdjustmentReporting=:fixedAdjustmentReporting
+       WHERE id=:ledgerId
+    `, update);
+  }
+
+  const jcSchedule = scheduleRows
+    .filter((row) => row.kind === "jc_component")
+    .map((row) => {
+      const exchangeRate = Number(row.template.exchangeRate ?? 1) || 1;
+      const historical = `${row.month}-01` <= cutoff;
+      return [
+        row.ledgerId,
+        `${row.month}-01`,
+        roundMoney(row.amount * exchangeRate),
+        row.amount,
+        historical ? "history" : "auto",
+        0,
+        0,
+        null,
+      ];
+    });
+  for (let offset = 0; offset < jcSchedule.length; offset += 1000) {
+    await feeBulkMutation(`
+      INSERT INTO merge_power_internalservicejcmonths
+        (componentId,month,amount,reportingAmount,source,registered,archived,snapshotNo)
+      VALUES ?
+    `, jcSchedule.slice(offset, offset + 1000));
+  }
+
+  return {
+    mappedRows: sourceRowTargets.size,
+    monthlyRows: scheduleRows.length,
+    historyRows: scheduleRows.filter((row) => `${row.month}-01` <= cutoff).length,
+    futureRows: scheduleRows.filter((row) => `${row.month}-01` > cutoff).length,
+    ledgers: ledgerUpdates.length,
+    jcComponents: componentUpdates.length,
+    jcMonths: jcSchedule.length,
+  };
+}
+
+async function verifyApprovedDraftState(draft: ManagementFeeDraft, archiveThrough: string) {
+  const [counts] = await feeQuery<Row>(`
+    SELECT
+      (SELECT COUNT(*) FROM internalserviceledgers) AS initializedLedgers,
+      (SELECT COUNT(*) FROM internalserviceledgers WHERE ledgerType='spare') AS spareLedgers,
+      (SELECT COUNT(*) FROM internalserviceledgers WHERE internalServiceFeeReportingTotal IS NULL) AS missingReportingTotals,
+      (SELECT COUNT(*) FROM monthlyinternalservicefees) AS monthlyRows,
+      (SELECT COUNT(*) FROM monthlyinternalservicefees WHERE archived=1) AS archivedRows,
+      (SELECT COUNT(*) FROM monthlyinternalservicefees WHERE sourceType IN ('spare','spare_history')) AS spareRows,
+      (SELECT COUNT(*) FROM internalservicefeesnapshots) AS snapshots,
+      (SELECT COUNT(*) FROM monthlyinternalservicefees WHERE internalServiceFeeReportingAmount IS NULL) AS missingReportingRows,
+      (SELECT COUNT(*) FROM merge_power_internalservicejccomponents) AS jcComponents,
+      (SELECT COUNT(*) FROM merge_power_internalservicejccomponents WHERE confirmedAt IS NULL) AS pendingJcComponents,
+      (SELECT COUNT(*) FROM merge_power_internalservicejccomponents WHERE approvedTotal IS NULL) AS missingJcApprovals
+  `);
+  const normalizedCounts = Object.fromEntries(Object.entries(counts ?? {}).map(([key, value]) => [key, Number(value ?? 0)]));
+  const snapshots = await feeQuery<Row>(`
+    SELECT snapshotNo,DATE_FORMAT(archiveMonth,'%Y-%m-01') AS month,countryCode,
+           itemCount,totalReportingAmount
+      FROM internalservicefeesnapshots
+     WHERE archiveMonth BETWEEN '2024-01-01' AND :archiveEnd
+     ORDER BY archiveMonth,countryCode
+  `, { archiveEnd: `${archiveThrough}-01` });
+  const snapshotByKey = new Map(snapshots.map((row) => [`${row.countryCode}|${row.month}`, row]));
+  const draftHistoryTargets = new Map<string, { amount: number; itemCount: number }>();
+  for (const draftRow of draft.generated) {
+    for (const [month, amount] of Object.entries(draftRow.monthlyValues)) {
+      if (`${month}-01` > `${archiveThrough}-01`) continue;
+      const key = `${draftRow.countryCode}|${month}-01`;
+      const current = draftHistoryTargets.get(key) ?? { amount: 0, itemCount: 0 };
+      current.amount += Number(amount);
+      current.itemCount += 1;
+      draftHistoryTargets.set(key, current);
+    }
+  }
+  const historyValidation = [...draftHistoryTargets.entries()].map(([key, target]) => {
+    const row = snapshotByKey.get(key);
+    const systemAmount = Number(row?.totalReportingAmount ?? 0);
+    return {
+      key,
+      targetAmount: roundMoney(target.amount),
+      targetItemCount: target.itemCount,
+      systemAmount: roundMoney(systemAmount),
+      systemItemCount: Number(row?.itemCount ?? 0),
+      difference: roundMoney(systemAmount - target.amount),
+    };
+  });
+  const failedHistoryChecks = historyValidation.filter((row) =>
+    Math.abs(row.difference) > 0.01 || row.systemItemCount !== row.targetItemCount,
+  );
+  const maxAbsHistoryDifference = historyValidation.reduce((max, row) => Math.max(max, Math.abs(row.difference)), 0);
+  const missingCountryMonths = historyValidation.filter((row) => !snapshotByKey.has(row.key)).map((row) => row.key);
+  const inconsistentSnapshots = await feeQuery<Row>(`
+    SELECT s.snapshotNo,s.itemCount,COUNT(i.id) AS actualItems
+      FROM internalservicefeesnapshots s
+      LEFT JOIN internalservicefeesnapshotitems i ON i.snapshotNo=s.snapshotNo
+     WHERE s.archiveMonth BETWEEN '2024-01-01' AND :archiveEnd
+     GROUP BY s.snapshotNo,s.itemCount
+    HAVING s.itemCount<>COUNT(i.id)
+  `, { archiveEnd: `${archiveThrough}-01` });
+  const expectedMonthlyRows = draft.generated.reduce((total, row) => total + Object.keys(row.monthlyValues).length, 0);
+  const expectedHistoryRows = [...draftHistoryTargets.values()].reduce((total, row) => total + row.itemCount, 0);
+  const expectedSnapshots = new Set(
+    Array.from({ length: 34 }, (_, index) => addMonths("2024-01-01", index))
+      .filter((month) => month <= `${archiveThrough}-01`)
+      .flatMap((month) => ["BR", "CL", "MX"].map((countryCode) => `${countryCode}|${month}`)),
+  ).size;
+  const passed = !failedHistoryChecks.length
+    && !missingCountryMonths.length
+    && !inconsistentSnapshots.length
+    && normalizedCounts.monthlyRows === expectedMonthlyRows
+    && normalizedCounts.archivedRows === expectedHistoryRows
+    && normalizedCounts.snapshots === expectedSnapshots;
+  return {
+    passed,
+    counts: normalizedCounts,
+    expected: {
+      monthlyRows: expectedMonthlyRows,
+      historyRows: expectedHistoryRows,
+      snapshots: expectedSnapshots,
+      sourceRows: draft.generated.length,
+      pendingRows: draft.pending.length,
+    },
+    historyValidation: {
+      checked: historyValidation.length,
+      failed: failedHistoryChecks,
+      maxAbsHistoryDifference,
+      missingCountryMonths,
+      inconsistentSnapshots,
+    },
+  };
+}
+
 async function archiveManagementFeesThrough(cutoffMonth: string) {
   const months = Array.from({ length: 34 }, (_, index) => addMonths("2024-01-01", index))
     .filter((month) => month <= `${cutoffMonth}-01`);
@@ -1641,8 +2069,11 @@ function approvalMap(items: AdjustmentItem[], pricing: WorkbookPricing, rates: M
 async function main() {
   const apply = process.argv.includes("--apply");
   const replaceArchives = process.argv.includes("--replace-archives");
+  const discardAfterVerify = process.argv.includes("--discard-after-verify");
   const auOnly = process.argv.includes("--au-only");
   const workbookPath = argValue("excel") || defaultWorkbook;
+  const workbookSheet = argValue("sheet") || defaultSheet;
+  const draftPath = argValue("draft") || "outputs/management-fee-initialization-draft-20261208/data.json";
   const archiveThrough = argValue("archive-through") || "2026-10";
   const initializeBeforeMonth = argValue("initialize-before") || "2026-11";
   if (!/^\d{4}-\d{2}$/.test(initializeBeforeMonth)) {
@@ -1650,10 +2081,32 @@ async function main() {
   }
   const initializeBefore = `${initializeBeforeMonth}-01`;
   const reuseBackup = argValue("reuse-backup");
+  if (auOnly) throw new Error("当前审批草稿覆盖全量数据，不能与 --au-only 同时执行");
+  if (discardAfterVerify && !apply) throw new Error("--discard-after-verify 必须与 --apply 一起使用");
+  if (discardAfterVerify && !replaceArchives) throw new Error("全量验证必须同时使用 --replace-archives");
+  const draft = await readManagementFeeDraft(draftPath);
+  const draftRowsBySource = new Map(draft.generated.map((row) => [row.sourceRow, row]));
   const allLedgers = await billingLedgers(initializeBefore);
   const allItems = await adjustmentItems(initializeBefore);
   const safety = await preflight(apply && !replaceArchives);
-  const pricing = await readWorkbookPricing(workbookPath, allLedgers, initializeBefore, auOnly);
+  const pricing = await readWorkbookPricing(
+    workbookPath,
+    allLedgers,
+    initializeBefore,
+    auOnly,
+    workbookSheet,
+    new Set(draft.generated.map((row) => row.sourceRow)),
+  );
+  pricing.spares = pricing.spares.filter((row) => draftRowsBySource.get(row.rowNumber)?.category === "备件");
+  // Draft rows without a system billing ledger still need an initialization
+  // ledger. This includes future-start rows whose first non-zero month is after
+  // the 2026-10 history cutoff and which therefore have no historical source
+  // cells in attachmentOnlyRows.
+  const matchedContractSourceRows = new Set(pricing.ledgerAttachmentRows.values());
+  pricing.attachmentOnlyRows = pricing.contractRows.filter((row) =>
+    draftRowsBySource.get(row.rowNumber)?.category === "实例"
+    && !matchedContractSourceRows.has(row.rowNumber),
+  );
   const selectedLedgerIds = new Set(pricing.ledgerAttachmentRows.keys());
   const ledgers = auOnly
     ? allLedgers.filter((ledger) => selectedLedgerIds.has(ledger.ledgerId))
@@ -1678,6 +2131,15 @@ async function main() {
 
   const summary = {
     initializedLedgers: ledgers.length,
+    workbookPath,
+    workbookSheet,
+    draftPath,
+    draftRows: draft.generated.length,
+    draftPendingRows: draft.pending.length,
+    draftCategoryCounts: draft.generated.reduce<Record<string, number>>((result, row) => {
+      result[row.category] = (result[row.category] ?? 0) + 1;
+      return result;
+    }, {}),
     auOnly,
     auSelectedAttachmentRows: auSelectedRows.size,
     auSelectedBatches: auOnly ? [...pricing.selectedAuBatches].sort() : [],
@@ -1685,6 +2147,7 @@ async function main() {
     affectedLedgers: affectedLedgerIds.size,
     confirmedAdjustmentItems: items.length,
     workbookContracts: priceTargets.targets.size,
+    draftAttachmentOnlyInstances: pricing.attachmentOnlyRows.length,
     priceAdjustments: 0,
     contractsMissingWorkbookPrice: priceTargets.missing,
     workbookSpares: pricing.spares.length,
@@ -1699,23 +2162,31 @@ async function main() {
     duplicateApprovalKeys: [...pricing.duplicateApprovalKeys],
     safety,
   };
-  console.log(JSON.stringify({ mode: apply ? "APPLY" : "PLAN", ...summary }, null, 2));
+  console.log(JSON.stringify({
+    mode: discardAfterVerify ? "VERIFY_ROLLBACK" : apply ? "APPLY" : "PLAN",
+    ...summary,
+  }, null, 2));
   if (!apply) return;
 
-  const backup = reuseBackup
-    ? { suffix: reuseBackup, names: [] as string[] }
-    : await createBackup();
+  const backup = discardAfterVerify
+    ? { suffix: "discard-after-verify", names: [] as string[] }
+    : reuseBackup
+      ? { suffix: reuseBackup, names: [] as string[] }
+      : await createBackup();
   console.log(reuseBackup ? `BACKUP reused: ${reuseBackup}` : `BACKUP ${backup.names.join(", ")}`);
-  let historyAdjustmentResult: Awaited<ReturnType<typeof applyInstanceHistoryAndRemainder>> | null = null;
+  let historyAdjustmentResult: Awaited<ReturnType<typeof applyApprovedDraftSchedules>> | null = null;
   let archiveResult: Awaited<ReturnType<typeof archiveManagementFeesThrough>> | null = null;
+  let transactionVerification: Awaited<ReturnType<typeof verifyApprovedDraftState>> | null = null;
 
-  await withInternalFeeTransaction(async () => {
+  try {
+    await withInternalFeeTransaction(async () => {
     console.log("[rebuild] transaction started");
     if (replaceArchives) {
       await feeExecute("DELETE FROM internalservicefeesnapshotitems");
       await feeExecute("DELETE FROM internalservicefeesnapshots");
       await feeExecute("DELETE FROM monthlyinternalservicefees");
-      await feeExecute("DELETE FROM internalserviceledgers WHERE ledgerType IN ('spare','history_adjustment','attachment_instance','attachment_jc')");
+      await feeExecute("DELETE FROM internalservicefeeadjustments");
+      await feeExecute("DELETE FROM internalserviceledgers");
       await feeExecute("DELETE FROM merge_power_internalservicejcmonths");
       await feeExecute("DELETE FROM merge_power_internalservicejcaudit");
       await feeExecute("DELETE FROM merge_power_internalservicejccomponents");
@@ -1737,75 +2208,43 @@ async function main() {
     const attachmentOnlyJcLedgers = await rebuildAttachmentOnlyLedgers(unusedJcRows, "jc");
     for (const [ledgerId, rowNumber] of attachmentOnlyJcLedgers) attachmentOnlyLedgers.set(ledgerId, rowNumber);
     console.log(`[rebuild] attachment-only rows complete: instances ${pricing.attachmentOnlyRows.length}, JC ${unusedJcRows.length}`);
-    console.log("[rebuild] applying instance history amounts and future remainder");
-    historyAdjustmentResult = await applyInstanceHistoryAndRemainder(pricing, archiveThrough, attachmentOnlyLedgers);
-    console.log("[rebuild] instance history and future remainder complete");
+    console.log("[rebuild] applying approved draft schedules");
+    historyAdjustmentResult = await applyApprovedDraftSchedules(pricing, archiveThrough, attachmentOnlyLedgers, draft);
+    console.log("[rebuild] approved draft schedules complete");
     console.log("[rebuild] archiving country-month snapshots");
-    archiveResult = await archiveManagementFeesThrough(archiveThrough);
-    console.log(`[rebuild] snapshots complete: ${archiveResult.snapshotCount}`);
-  });
-
-  const [result] = await dbQuery<Row>(`
-    SELECT
-      (SELECT COUNT(*) FROM internalserviceledgers) AS initializedLedgers,
-      (SELECT COUNT(*) FROM internalserviceledgers WHERE status='附件导入') AS spareLedgers,
-      (SELECT COUNT(*) FROM internalserviceledgers WHERE internalServiceFeeReportingTotal IS NULL) AS missingReportingTotals,
-      (SELECT COUNT(*) FROM monthlyinternalservicefees) AS monthlyRows,
-      (SELECT COUNT(*) FROM monthlyinternalservicefees WHERE archived=1) AS archivedRows,
-      (SELECT COUNT(*) FROM monthlyinternalservicefees WHERE sourceType='spare') AS spareRows,
-      (SELECT COUNT(*) FROM internalservicefeesnapshots) AS snapshots,
-      (SELECT COUNT(*) FROM monthlyinternalservicefees WHERE internalServiceFeeReportingAmount IS NULL) AS missingReportingRows,
-      (SELECT COUNT(*) FROM merge_power_internalservicejccomponents) AS jcComponents,
-      (SELECT COUNT(*) FROM merge_power_internalservicejccomponents WHERE confirmedAt IS NULL) AS pendingJcComponents,
-      (SELECT COUNT(*) FROM merge_power_internalservicejccomponents WHERE approvedTotal IS NULL) AS missingJcApprovals
-  `);
-  const snapshotTotals = await dbQuery<Row>(`
-    SELECT snapshotNo,DATE_FORMAT(archiveMonth,'%Y-%m-01') AS month,countryCode,
-           itemCount,totalReportingAmount
-      FROM internalservicefeesnapshots
-     WHERE archiveMonth BETWEEN '2024-01-01' AND :archiveEnd
-     ORDER BY archiveMonth,countryCode
-  `, { archiveEnd: `${archiveThrough}-01` });
-  const snapshotByKey = new Map(snapshotTotals.map((row) => [`${row.countryCode}|${row.month}`, row]));
-  const historyValidation = [...pricing.historyTargets.entries()]
-    .filter(([key]) => key.split("|")[1] <= `${archiveThrough}-01`)
-    .map(([key, targetAmount]) => {
-      const row = snapshotByKey.get(key);
-      const systemAmount = Number(row?.totalReportingAmount ?? 0);
-      return {
-        key,
-        targetAmount: roundMoney(targetAmount),
-        systemAmount: roundMoney(systemAmount),
-        difference: roundMoney(systemAmount - targetAmount),
-      };
+      archiveResult = await archiveManagementFeesThrough(archiveThrough);
+      console.log(`[rebuild] snapshots complete: ${archiveResult.snapshotCount}`);
+      transactionVerification = await verifyApprovedDraftState(draft, archiveThrough);
+      if (!transactionVerification.passed) {
+        throw new Error(`事务内校验失败：${JSON.stringify(transactionVerification)}`);
+      }
+      console.log(`[rebuild] transaction verification passed: ${JSON.stringify(transactionVerification.counts)}`);
+      if (discardAfterVerify) throw new Error("__DRAFT_VERIFICATION_ROLLBACK__");
     });
-  const failedHistoryChecks = historyValidation.filter((row) => Math.abs(row.difference) > 5);
-  const maxAbsHistoryDifference = historyValidation.reduce((max, row) => Math.max(max, Math.abs(row.difference)), 0);
-  const missingCountryMonths = historyValidation.filter((row) => !snapshotByKey.has(row.key)).map((row) => row.key);
-  const inconsistentSnapshots = await dbQuery<Row>(`
-    SELECT s.snapshotNo,s.itemCount,COUNT(i.id) AS actualItems
-      FROM internalservicefeesnapshots s
-      LEFT JOIN internalservicefeesnapshotitems i ON i.snapshotNo=s.snapshotNo
-     WHERE s.archiveMonth BETWEEN '2024-01-01' AND :archiveEnd
-     GROUP BY s.snapshotNo,s.itemCount
-    HAVING s.itemCount<>COUNT(i.id)
-  `, { archiveEnd: `${archiveThrough}-01` });
+  } catch (error) {
+    if (discardAfterVerify && error instanceof Error && error.message === "__DRAFT_VERIFICATION_ROLLBACK__") {
+      console.log(JSON.stringify({
+        mode: "VERIFY_ROLLBACK",
+        committed: false,
+        verification: transactionVerification,
+        archiveResult,
+        historyAdjustmentResult,
+      }, null, 2));
+      return;
+    }
+    throw error;
+  }
+
+  const verification = transactionVerification ?? await verifyApprovedDraftState(draft, archiveThrough);
   console.log(JSON.stringify({
-    result: Object.fromEntries(Object.entries(result).map(([key, value]) => [key, Number(value ?? 0)])),
+    mode: "APPLY",
+    committed: true,
+    verification,
     historyAdjustmentResult,
     archiveResult,
-    historyValidation: {
-      checked: historyValidation.length,
-      failed: failedHistoryChecks,
-      maxAbsHistoryDifference,
-      missingCountryMonths,
-      inconsistentSnapshots,
-    },
     backup: backup.names,
   }, null, 2));
-  if (failedHistoryChecks.length || missingCountryMonths.length || inconsistentSnapshots.length) {
-    throw new Error("管理费历史国家月账单校验未通过");
-  }
+  if (!verification.passed) throw new Error("管理费历史国家月账单校验未通过");
 }
 
 main()

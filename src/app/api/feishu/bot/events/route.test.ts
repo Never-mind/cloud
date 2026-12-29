@@ -1,9 +1,18 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { middleware } from "../../../../../middleware";
-import { POST } from "./route";
+import { GET, POST } from "./route";
 
-const ENV_KEYS = ["FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_BOT_ENABLED", "FEISHU_BOT_VERIFY_TOKEN"] as const;
+const ENV_KEYS = [
+  "FEISHU_APP_ID",
+  "FEISHU_APP_SECRET",
+  "FEISHU_BOT_ENABLED",
+  "FEISHU_BOT_VERIFY_TOKEN",
+  "FEISHU_BOT_LLM_ENABLED",
+  "FEISHU_BOT_LLM_API_KEY",
+  "FEISHU_BOT_LLM_MODEL",
+  "DEEPSEEK_API_KEY",
+] as const;
 
 describe("feishu bot event route", () => {
   beforeEach(() => {
@@ -53,5 +62,19 @@ describe("feishu bot event route", () => {
     });
     const response = await POST(request);
     expect(response.status).toBe(403);
+  });
+
+  it("reports LLM configuration without exposing the API key", async () => {
+    vi.stubEnv("FEISHU_BOT_LLM_ENABLED", "1");
+    vi.stubEnv("FEISHU_BOT_LLM_API_KEY", "secret-value-that-must-not-leak");
+    vi.stubEnv("FEISHU_BOT_LLM_MODEL", "deepseek-flash");
+    const response = await GET();
+    const payload = await response.json();
+    expect(payload).toMatchObject({
+      ok: true,
+      llmConfigured: true,
+      llmModel: "deepseek-flash",
+    });
+    expect(JSON.stringify(payload)).not.toContain("secret-value-that-must-not-leak");
   });
 });

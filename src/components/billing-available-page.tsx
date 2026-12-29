@@ -244,12 +244,13 @@ export function BillingAvailablePage() {
   }
 
   return (
-    <div className={`space-y-5 ${selectedIds.length ? "pb-24" : ""}`}>
+    <div className="space-y-5">
       <div>
         <h1 className="text-xl font-medium text-ink">待生成月账单实例</h1>
         <p className="mt-1 text-sm text-ink-3">已确认下单且尚未生成月账单合同的实例会在这里集中确认。</p>
       </div>
-      <Panel>
+      <div className="flex min-h-0 flex-1 flex-col gap-5">
+      <Panel className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center gap-2 border-b border-line-soft p-4">
           <Input placeholder="搜索国家/批次/需求单/PO/实例编码" value={keyword} onChange={(event) => setKeyword(event.target.value)} />
           <Select
@@ -370,7 +371,7 @@ export function BillingAvailablePage() {
         <PaginationBar page={page} pageSize={pageSize} total={total} onPageChange={(next) => { setPage(next); void loadData(next, pageSizeRef.current); }} onPageSizeChange={(next) => { pageSizeRef.current = next; setPageSize(next); setPage(1); void loadData(1, next); }} />
       </Panel>
       {selectedIds.length ? (
-        <div className="fixed bottom-5 left-[230px] right-5 z-20 border border-primary bg-white p-4 shadow-lg">
+        <div className="shrink-0 border border-primary bg-white p-4 shadow-lg">
           <div className="flex items-center gap-5 text-sm text-ink-2">
             <span>已选实例：<b className="text-ink">{selectedRows.length}</b></span>
             <span>已选数量：<b className="text-ink">{selectedRows.reduce((total, row) => total + Number(row.quantity ?? 0), 0)}</b></span>
@@ -382,6 +383,7 @@ export function BillingAvailablePage() {
           </div>
         </div>
       ) : null}
+      </div>
     </div>
   );
 }

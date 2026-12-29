@@ -11,6 +11,14 @@ import { autofillInstanceContractImportRow } from "@/lib/instance-contract-impor
 import { getOperationActorForLog, getOperationRequestId, recordOperationLog } from "@/lib/operation-log";
 import { getPermissionDomainKey } from "@/lib/permission-definitions";
 import { prepareExchangeRateWrite } from "@/lib/exchange-rate-service";
+import {
+  assertInstanceContractManagementFeeRecalcAllowed,
+  assertPurchaseOrderItemManagementFeeRecalcAllowed,
+  assertPurchaseOrderManagementFeeRecalcAllowed,
+  syncManagementFeesForInstanceContracts,
+  syncManagementFeesForPurchaseOrder,
+  syncManagementFeesForPurchaseOrderItems,
+} from "@/lib/management-fee-sync-service";
 
 export async function POST(request: NextRequest, context: { params: Promise<{ entity: string }> }) {
   const { entity } = await context.params;
@@ -69,6 +77,23 @@ export async function POST(request: NextRequest, context: { params: Promise<{ en
   if (config.key === "purchase-order-sn-items" || config.key === "purchase-order-plan-items") {
     await enrichDemandPlanImportRows(normalizedRows);
   }
+  if (config.key === "purchase-order-items") {
+    for (const row of normalizedRows) {
+      await assertPurchaseOrderItemManagementFeeRecalcAllowed(String(row.id ?? row.purchaseOrderItemId ?? ""));
+    }
+  } else if (config.key === "purchase-orders") {
+    for (const row of normalizedRows) {
+      await assertPurchaseOrderManagementFeeRecalcAllowed(String(row.purchaseOrderId ?? row.poNo ?? ""));
+    }
+  } else if (config.key === "instance-contracts") {
+    for (const row of normalizedRows) {
+      await assertInstanceContractManagementFeeRecalcAllowed({
+        contractNo: String(row.contractNo ?? ""),
+        countryCode: String(row.countryCode ?? ""),
+        deviceCode: String(row.deviceCode ?? ""),
+      });
+    }
+  }
   const report = await importRowsWithReport(config, normalizedRows, async (row) => {
     if (row.__partyReferenceImportError) {
       throw new Error(String(row.__partyReferenceImportError));
@@ -82,6 +107,27 @@ export async function POST(request: NextRequest, context: { params: Promise<{ en
     // 汇率的「账期 + 币种对」是唯一键：按同一天然键生成主键，重复导入即更新。
     await upsertEntityRow(config, config.key === "exchange-rates" ? prepareExchangeRateWrite(row) : row);
   });
+  if (Number(report.success ?? 0) > 0) {
+    if (config.key === "purchase-order-items") {
+      await syncManagementFeesForPurchaseOrderItems(
+        normalizedRows.map((row) => String(row.id ?? row.purchaseOrderItemId ?? "")),
+      );
+    } else if (config.key === "purchase-orders") {
+      for (const purchaseOrderId of Array.from(new Set(
+        normalizedRows.map((row) => String(row.purchaseOrderId ?? row.poNo ?? "")).filter(Boolean),
+      ))) {
+        await syncManagementFeesForPurchaseOrder(purchaseOrderId);
+      }
+    } else if (config.key === "instance-contracts") {
+      await syncManagementFeesForInstanceContracts(
+        normalizedRows.map((row) => ({
+          contractNo: String(row.contractNo ?? ""),
+          countryCode: String(row.countryCode ?? ""),
+          deviceCode: String(row.deviceCode ?? ""),
+        })),
+      );
+    }
+  }
   await recordOperationLog({
     actor: await getOperationActorForLog(request),
     domainKey: getPermissionDomainKey(entity),

@@ -207,10 +207,8 @@ export function PrepaymentAvailablePage() {
     }
   }
 
-  // pb-24 是给"勾选后出现在底部的固定操作条"预留的让位空间。
-  // 没勾选时那条不渲染，留白就会变成页面底部的纯空白，所以按需加。
   return (
-    <div className={`space-y-5 ${selectedIds.length ? "pb-24" : ""}`}>
+    <div className="space-y-5">
       <div>
         <h1 className="text-xl font-medium text-ink">待生成预付款实例</h1>
         <p className="mt-1 text-sm text-ink-3">
@@ -218,7 +216,8 @@ export function PrepaymentAvailablePage() {
         </p>
       </div>
 
-      <Panel>
+      <div className="flex min-h-0 flex-1 flex-col gap-5">
+      <Panel className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center gap-2 border-b border-line-soft p-4">
           <Input
             placeholder="搜索批次/需求单/PO/实例编码/机型"
@@ -338,7 +337,7 @@ export function PrepaymentAvailablePage() {
       </Panel>
 
       {selectedIds.length ? (
-        <div className="fixed bottom-5 left-[230px] right-5 z-20 border border-primary bg-white p-4 shadow-lg">
+        <div className="shrink-0 border border-primary bg-white p-4 shadow-lg">
           <div className="flex flex-wrap items-center gap-5 text-sm text-ink-2">
             <span>已选实例：<b className="text-ink">{summary.selectedRows}</b></span>
             <span>已选数量：<b className="text-ink">{summary.totalQuantity}</b></span>
@@ -351,6 +350,7 @@ export function PrepaymentAvailablePage() {
           </div>
         </div>
       ) : null}
+      </div>
     </div>
   );
 }

@@ -2,9 +2,12 @@ import { createCipheriv, createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildFeishuBotConfirmationCard,
+  buildFeishuBotLlmCommand,
   buildFeishuInvoicePayload,
+  enrichFeishuBotCommandWithLlm,
   handleFeishuBotWebhook,
   parseFeishuBotCommand,
+  scheduleFeishuBotProgressFeedback,
 } from "./feishu-bot-service";
 import type { InvoiceRecognition } from "./invoice-recognition-service";
 import { feishuBotSignature } from "./feishu-bot-security";
@@ -106,6 +109,262 @@ describe("feishu bot commands", () => {
         markCollected: true,
       },
     });
+  });
+});
+
+describe("feishu bot LLM command mapping", () => {
+  it("maps natural-language invoice upload instructions into the safe project flow", () => {
+    expect(buildFeishuBotLlmCommand(
+      {
+        action: "upload_invoice",
+        confidence: 0.94,
+        projectNo: "",
+        projectQuery: "极兔2台交换机采购",
+      },
+      "把下一张供应商发票归档到极兔2台交换机采购",
+    )).toEqual({
+      kind: "project_query",
+      message: "极兔2台交换机采购",
+    });
+    expect(buildFeishuBotLlmCommand(
+      {
+        action: "upload_invoice",
+        confidence: 0.98,
+        projectNo: "PJ-20261218-0001",
+        projectQuery: "极兔2台交换机采购",
+      },
+      "这张发票放到 PJ-20261218-0001",
+    )).toMatchObject({
+      kind: "select_project",
+      projectNo: "PJ-20261218-0001",
+    });
+  });
+
+  it("maps structured invoice slots without bypassing the existing confirmation path", () => {
+    expect(buildFeishuBotLlmCommand(
+      {
+        action: "issue_invoice",
+        confidence: 0.93,
+        projectNo: "",
+        projectQuery: "极兔巡检",
+        mode: "approval",
+        amount: 101,
+        amountKind: "gross",
+        currency: "USD",
+        taxRate: 16,
+        dueDate: "2027-01-20",
+      },
+      "极兔巡检那单下个月20号收款，按101美金走审批开票",
+    )).toMatchObject({
+      kind: "local_invoice_action",
+      intent: {
+        mode: "approval",
+        projectQuery: "极兔巡检",
+        amount: 101,
+        amountKind: "gross",
+        currency: "USD",
+        taxRate: 16,
+        dueDate: "2027-01-20",
+      },
+    });
+  });
+
+  it("maps Huawei Cloud receipt and multi-operation batches", () => {
+    expect(buildFeishuBotLlmCommand(
+      {
+        action: "update_cloud_receipt",
+        confidence: 0.96,
+        period: "202610",
+        customerQuery: "hengshan",
+        markCollected: true,
+      },
+      "10月hengshan那笔应该按发票金额登记实收，已经收到了",
+      { today: "2026-12-18" },
+    )).toMatchObject({
+      kind: "cloud_receipt_action",
+      intent: {
+        period: "202610",
+        customerQuery: "hengshan",
+        markCollected: true,
+        receiptDate: "2026-12-18",
+      },
+    });
+
+    expect(buildFeishuBotLlmCommand(
+      {
+        action: "cloud_batch",
+        confidence: 0.97,
+        operations: [
+          { type: "receipt", period: "202610", customerQuery: "hengshan", markCollected: true },
+          {
+            type: "invoice",
+            period: "202610",
+            periods: ["202610"],
+            customerQuery: "llama",
+            sendFile: true,
+          },
+        ],
+      },
+      "华为云两件事：hengshan收款，llama开票",
+      { today: "2026-12-18" },
+    )).toMatchObject({
+      kind: "huawei_cloud_batch",
+      parsed: {
+        receiptIntents: [{ period: "202610", customerQuery: "hengshan", markCollected: true }],
+        invoiceIntents: [{ period: "202610", customerQuery: "llama", sendFile: true }],
+        unsupported: [],
+      },
+    });
+  });
+
+  it("maps all read-only natural-language queries", () => {
+    expect(buildFeishuBotLlmCommand({
+      action: "query_invoice",
+      confidence: 0.98,
+      invoiceQuery: "WZ-202612-0001",
+    }, "那张 WZ-202612-0001 是什么状态")).toMatchObject({
+      kind: "bot_query",
+      intent: { kind: "invoice", query: "WZ-202612-0001" },
+    });
+    expect(buildFeishuBotLlmCommand({
+      action: "query_cloud_period",
+      confidence: 0.95,
+      period: "202610",
+      customerQuery: "Hengshan",
+    }, "看看10月Hengshan在华为云的账单")).toMatchObject({
+      kind: "bot_query",
+      intent: { kind: "cloud_period", period: "202610", customerQuery: "Hengshan" },
+    });
+    expect(buildFeishuBotLlmCommand({
+      action: "query_customer",
+      confidence: 0.96,
+      customerQuery: "Hengshan",
+    }, "Hengshan这个客户最近合作怎么样")).toMatchObject({
+      kind: "bot_query",
+      intent: { kind: "customer", query: "Hengshan" },
+    });
+  });
+
+  it("enriches a broad invoice rule with fields the rule parser missed", () => {
+    const message = "给极兔巡检这单走本地开票，票面101块人民币，13个点，约定下个月20号收款";
+    const ruleCommand = parseFeishuBotCommand(message);
+    const enriched = enrichFeishuBotCommandWithLlm(
+      ruleCommand,
+      {
+        action: "issue_invoice",
+        confidence: 0.93,
+        projectNo: "",
+        projectQuery: "极兔巡检",
+        mode: "local",
+        amount: 101,
+        amountKind: "gross",
+        currency: "CNY",
+        taxRate: 13,
+        dueDate: "2027-01-20",
+      },
+      message,
+      { today: "2026-12-18" },
+    );
+    expect(enriched).toMatchObject({
+      kind: "local_invoice_action",
+      intent: {
+        mode: "local",
+        projectQuery: "极兔巡检",
+        amount: 101,
+        amountKind: "gross",
+        currency: "CNY",
+        taxRate: 13,
+        dueDate: "2027-01-20",
+      },
+    });
+  });
+
+  it("never replaces a deterministic command with an unrelated LLM action", () => {
+    const ruleCommand = parseFeishuBotCommand("把这张发票录到极兔2台交换机采购项目");
+    expect(enrichFeishuBotCommandWithLlm(
+      ruleCommand,
+      { action: "query_customer", confidence: 0.99, customerQuery: "极兔" },
+      "把这张发票录到极兔2台交换机采购项目",
+    )).toBeNull();
+  });
+
+  it("maps CRM receipt synchronization and allocation to the confirmation flow", () => {
+    const message = "华为云的hengshan账号10月的货款已经打过来了，帮我从BI系统那边抓取数据过来，然后分摊到对应的账单实收里";
+    expect(buildFeishuBotLlmCommand(
+      {
+        action: "sync_crm_receipts_and_allocate",
+        confidence: 0.98,
+        period: "202610",
+        periods: ["202610"],
+        customerQuery: "Hengshan",
+      },
+      message,
+    )).toEqual({
+      kind: "crm_receipt_allocation_action",
+      intent: {
+        periods: ["202610"],
+        customerQuery: "Hengshan",
+        message,
+      },
+      message,
+    });
+  });
+
+  it("keeps incomplete or unsupported BI requests out of direct writes", () => {
+    expect(buildFeishuBotLlmCommand(
+      { action: "unsupported_bi_receipt_sync", confidence: 0.98 },
+      "把 BI 系统里的所有数据改一下",
+    )).toMatchObject({ kind: "unsupported_bi_receipt_sync" });
+  });
+});
+
+describe("feishu bot progress feedback", () => {
+  it("sends processing feedback and a repeat notice only while work is still running", async () => {
+    vi.useFakeTimers();
+    try {
+      const sendText = vi.fn(async () => undefined);
+      const progress = scheduleFeishuBotProgressFeedback({
+        openId: "ou_test",
+        sendText,
+        firstDelayMs: 3000,
+        repeatDelayMs: 20000,
+      });
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(sendText).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendText).toHaveBeenCalledTimes(1);
+      expect(sendText).toHaveBeenLastCalledWith(
+        "ou_test",
+        "已收到，正在处理，请稍候。处理完成后会在这里发送结果。",
+      );
+
+      await vi.advanceTimersByTimeAsync(17000);
+      expect(sendText).toHaveBeenCalledTimes(2);
+      expect(sendText).toHaveBeenLastCalledWith("ou_test", "仍在处理中，请稍候…");
+      progress.finish();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not send progress feedback when work finishes before the delay", async () => {
+    vi.useFakeTimers();
+    try {
+      const sendText = vi.fn(async () => undefined);
+      const progress = scheduleFeishuBotProgressFeedback({
+        openId: "ou_test",
+        sendText,
+        firstDelayMs: 3000,
+        repeatDelayMs: 20000,
+      });
+      await vi.advanceTimersByTimeAsync(2500);
+      progress.finish();
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(sendText).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
