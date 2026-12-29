@@ -85,6 +85,16 @@ import {
 } from "./feishu-bot-crm-receipt";
 import { parseBotQueryIntent, type BotQueryIntent } from "./feishu-bot-query";
 import {
+  CLOUD_OWNER_BULK_ACTION_TYPE,
+  buildCloudOwnerBulkConfirmationCard,
+  executeCloudOwnerBulkPlan,
+  formatCloudOwnerBulkExecutionResult,
+  parseCloudOwnerBulkCommand,
+  resolveCloudOwnerBulkPlan,
+  type CloudOwnerBulkIntent,
+  type CloudOwnerBulkPlan,
+} from "./feishu-bot-business-owner";
+import {
   answerBotCloudPeriodQuery,
   answerBotCustomerQuery,
   answerBotInvoiceQuery,
@@ -175,6 +185,10 @@ function parseCommandContent(content: string) {
 
 export function parseFeishuBotCommand(content: string) {
   const message = text(content);
+  const cloudOwnerBulk = parseCloudOwnerBulkCommand(message);
+  if (cloudOwnerBulk) {
+    return { kind: "cloud_owner_bulk_action" as const, intent: cloudOwnerBulk, message };
+  }
   const cloudBatch = parseHuaweiCloudBatchCommand(message);
   if (cloudBatch) {
     return { kind: "huawei_cloud_batch" as const, parsed: cloudBatch, message };
@@ -212,6 +226,11 @@ export type FeishuBotCommand =
   | ReturnType<typeof parseFeishuBotCommand>
   | { kind: "unsupported_bi_receipt_sync"; message: string }
   | {
+      kind: "cloud_owner_bulk_action";
+      intent: CloudOwnerBulkIntent;
+      message: string;
+    }
+  | {
       kind: "crm_receipt_allocation_action";
       intent: CrmReceiptAllocationIntent;
       message: string;
@@ -237,6 +256,20 @@ export function buildFeishuBotLlmCommand(
   }
   if (decision.action === "unsupported_bi_receipt_sync") {
     return { kind: "unsupported_bi_receipt_sync", message };
+  }
+  if (decision.action === "assign_cloud_owners") {
+    return {
+      kind: "cloud_owner_bulk_action",
+      intent: {
+        defaultOwnerQuery: decision.ownerQuery,
+        exceptions: decision.ownerExceptions.map((exception) => ({
+          matchText: exception.matchQuery,
+          ownerQuery: exception.ownerQuery,
+        })),
+        message,
+      },
+      message,
+    };
   }
   if (decision.action === "cancel") return { kind: "cancel_context", message };
   if (decision.action === "help") return { kind: "help", message };
@@ -718,6 +751,49 @@ async function createPendingCloudReceiptAction(input: {
   const sent = await sendFeishuCardToUser(
     input.openId,
     buildCloudReceiptConfirmationCard(input.plan, token),
+  );
+  if (!sent.ok) {
+    await execute(
+      "UPDATE merge_common_feishu_bot_actions SET status='failed',error=:error,completedAt=CURRENT_TIMESTAMP WHERE id=:id",
+      { id: actionId, error: sent.error.slice(0, 990) },
+    );
+    throw new Error(`确认卡片发送失败：${sent.error}`);
+  }
+  await setEventStatus(input.eventId, "confirmation");
+  return actionId;
+}
+
+async function createPendingCloudOwnerBulkAction(input: {
+  eventId: string;
+  messageId: string;
+  openId: string;
+  chatId: string;
+  plan: CloudOwnerBulkPlan;
+  ttlMinutes: number;
+}) {
+  const actionId = randomUUID();
+  const token = randomUUID();
+  const expiresAt = new Date(Date.now() + input.ttlMinutes * 60_000);
+  await execute(
+    `INSERT INTO merge_common_feishu_bot_actions
+      (id,token,actionType,eventId,messageId,senderOpenId,chatId,status,payloadJson,expiresAt)
+     VALUES
+      (:id,:token,:actionType,:eventId,:messageId,:openId,:chatId,'needs_confirmation',:payloadJson,:expiresAt)`,
+    {
+      id: actionId,
+      token,
+      actionType: CLOUD_OWNER_BULK_ACTION_TYPE,
+      eventId: input.eventId,
+      messageId: input.messageId,
+      openId: input.openId,
+      chatId: input.chatId,
+      payloadJson: JSON.stringify(input.plan),
+      expiresAt,
+    },
+  );
+  const sent = await sendFeishuCardToUser(
+    input.openId,
+    buildCloudOwnerBulkConfirmationCard(input.plan, token),
   );
   if (!sent.ok) {
     await execute(
@@ -1393,7 +1469,7 @@ async function handleTextMessageCore(input: {
   }
   if (command.kind === "help") {
     await respondText(input.openId,
-      "用法：\n1. 查询业务：可发「查询极兔巡检项目」「查一下发票 WZ-202610-0001」「查询华为云2026年10月Hengshan的开票和收款情况」「查询客户Hengshan」；\n2. 录入成本发票：先发发票文件，再回复项目名称、简称或PJ编号；也可先说「把下一张发票录到极兔2台交换机采购」；\n3. 集采开票：发送「给极兔巡检本地开一张发票，金额101 CNY」，或发送「给极兔巡检走飞书审批开票，金额101 USD」；\n4. 华为云支持多账期本地开票：例如「2026年9月至10月的Hengshan华为云使用本地开票，开票后发我」；\n5. CRM/BI 回款同步分摊：例如「从CRM同步2026年10月Hengshan的回款，并按建议分摊到账单实收」，先生成预览，确认后才写入；\n6. 华为云可发编号多行指令，例如：\n「帮我在华为云做以下操作\n1、2026年10月hengshan登记为已收款，金额按发票金额来\n2、2026年10月llama使用本地开票并将发票发给我」；\n7. 项目匹配到多个时回复候选序号；\n8. 所有写操作和审批发起都需要在确认卡片点击确认。",
+      "用法：\n1. 查询业务：可发「查询极兔巡检项目」「查一下发票 WZ-202610-0001」「查询华为云2026年10月Hengshan的开票和收款情况」「查询客户Hengshan」；\n2. 录入成本发票：先发发票文件，再回复项目名称、简称或PJ编号；也可先说「把下一张发票录到极兔2台交换机采购」；\n3. 集采开票：发送「给极兔巡检本地开一张发票，金额101 CNY」，或发送「给极兔巡检走飞书审批开票，金额101 USD」；\n4. 华为云支持多账期本地开票：例如「2026年9月至10月的Hengshan华为云使用本地开票，开票后发我」；\n5. CRM/BI 回款同步分摊：例如「从CRM同步2026年10月Hengshan的回款，并按建议分摊到账单实收」，先生成预览，确认后才写入；\n6. 华为云负责人批量设置：例如「把华为云的负责人除了Afore选用武立杨外，其他的都填入neo」，确认后才会修改；\n7. 华为云可发编号多行指令，例如：\n「帮我在华为云做以下操作\n1、2026年10月hengshan登记为已收款，金额按发票金额来\n2、2026年10月llama使用本地开票并将发票发给我」；\n8. 项目匹配到多个时回复候选序号；\n9. 所有写操作和审批发起都需要在确认卡片点击确认。",
     );
     await setEventStatus(input.eventId, "completed");
     return;
@@ -1407,6 +1483,31 @@ async function handleTextMessageCore(input: {
 
   const user = await getBotUser(input.openId);
   if (!user) throw new Error("当前飞书账号尚未绑定Cloud业务系统账号，请先在系统中完成绑定");
+  if (command.kind === "cloud_owner_bulk_action") {
+    await requireModulePermission(
+      user,
+      "huawei-cloud-mappings",
+      "update",
+      "你的系统账号没有华为云服务映射的修改权限，不能批量修改负责人",
+    );
+    await input.progress?.sendNow("已收到，正在核对华为云服务映射和负责人，请稍候…");
+    try {
+      const plan = await resolveCloudOwnerBulkPlan(command.intent);
+      await createPendingCloudOwnerBulkAction({
+        eventId: input.eventId,
+        messageId: input.messageId,
+        openId: input.openId,
+        chatId: input.chatId,
+        plan,
+        ttlMinutes: input.config.actionTtlMinutes,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "华为云负责人批量修改准备失败";
+      await respondText(input.openId, `华为云负责人批量修改未执行：${message}`);
+      await setEventStatus(input.eventId, "failed", message.slice(0, 990));
+    }
+    return;
+  }
   if (
     command.kind === "unknown"
     || command.kind === "project_query"
@@ -2335,8 +2436,34 @@ async function processCardActionById(id: string) {
   const isCloudReceiptAction = text(action.actionType) === CLOUD_RECEIPT_ACTION_TYPE;
   const isCloudBatchAction = text(action.actionType) === HUAWEI_CLOUD_BATCH_ACTION_TYPE;
   const isCrmReceiptAllocationAction = text(action.actionType) === CRM_RECEIPT_ALLOCATION_ACTION_TYPE;
+  const isCloudOwnerBulkAction = text(action.actionType) === CLOUD_OWNER_BULK_ACTION_TYPE;
   try {
     const user = await requireBotUser(openId);
+    if (isCloudOwnerBulkAction) {
+      await requireModulePermission(
+        user,
+        "huawei-cloud-mappings",
+        "update",
+        "你的系统账号没有华为云服务映射的修改权限，不能批量修改负责人",
+      );
+      const plan = parseJsonObject(action.payloadJson) as CloudOwnerBulkPlan | null;
+      if (!plan || plan.actionType !== CLOUD_OWNER_BULK_ACTION_TYPE) {
+        throw new Error("待确认的华为云负责人计划无效");
+      }
+      const result = await executeCloudOwnerBulkPlan(plan, user);
+      await execute(
+        `UPDATE merge_common_feishu_bot_actions
+            SET status='completed',resultJson=:resultJson,error=NULL,completedAt=CURRENT_TIMESTAMP
+          WHERE id=:id`,
+        { id, resultJson: JSON.stringify(result) },
+      );
+      await execute(
+        "UPDATE merge_common_feishu_bot_events SET status='completed',error=NULL,completedAt=CURRENT_TIMESTAMP WHERE id=:eventId",
+        { eventId: text(action.eventId) },
+      );
+      await respondText(openId, formatCloudOwnerBulkExecutionResult(result, getFeishuBotConfig().baseUrl));
+      return;
+    }
     if (isCrmReceiptAllocationAction) {
       await requireModulePermission(
         user,
@@ -2692,7 +2819,22 @@ async function processCardActionById(id: string) {
       ? error.message
       : isCrmReceiptAllocationAction
         ? "CRM 回款分摊失败"
-        : isCloudBatchAction ? "华为云操作失败" : isInvoiceIssueAction ? "本地开票失败" : isCloudReceiptAction ? "华为云对账操作失败" : "成本发票录入失败";
+        : isCloudOwnerBulkAction ? "华为云负责人修改失败"
+          : isCloudBatchAction ? "华为云操作失败" : isInvoiceIssueAction ? "本地开票失败" : isCloudReceiptAction ? "华为云对账操作失败" : "成本发票录入失败";
+    if (isCloudOwnerBulkAction) {
+      await execute(
+        `UPDATE merge_common_feishu_bot_actions
+            SET status='failed',error=:error,completedAt=CURRENT_TIMESTAMP
+          WHERE id=:id`,
+        { id, error: message.slice(0, 990) },
+      );
+      await execute(
+        "UPDATE merge_common_feishu_bot_events SET status='failed',error=:error,completedAt=CURRENT_TIMESTAMP WHERE id=:eventId",
+        { eventId: text(action.eventId), error: message.slice(0, 990) },
+      );
+      await respondText(openId, `华为云负责人修改失败：${message}`);
+      throw error;
+    }
     if (isCloudBatchAction) {
       const status = text(action.resultInvoiceId) ? "issued_send_failed" : "failed";
       await execute(
@@ -2879,6 +3021,7 @@ async function acceptCardAction(payload: Record<string, unknown>) {
     "confirm_cost_invoice",
     "cancel_cost_invoice",
     "confirm_cloud_action",
+    "confirm_cloud_owner_bulk",
     "confirm_cloud_batch",
     "confirm_crm_receipt_allocation",
     "confirm_local_invoice",
@@ -2897,11 +3040,14 @@ async function acceptCardAction(payload: Record<string, unknown>) {
   if (!record) return { status: 200, body: { toast: { type: "error", content: "该操作不存在或已失效" } } };
   const actionType = text(record.actionType);
   const isCloudReceiptAction = actionType === CLOUD_RECEIPT_ACTION_TYPE;
+  const isCloudOwnerBulkAction = actionType === CLOUD_OWNER_BULK_ACTION_TYPE;
   const isInvoiceIssueAction = actionType === LOCAL_INVOICE_ACTION_TYPE;
   const isCloudBatchAction = actionType === HUAWEI_CLOUD_BATCH_ACTION_TYPE;
   const isCrmReceiptAllocationAction = actionType === CRM_RECEIPT_ALLOCATION_ACTION_TYPE;
   const validTypeActions = isCrmReceiptAllocationAction
     ? ["confirm_crm_receipt_allocation", "cancel_bot_action"]
+    : isCloudOwnerBulkAction
+      ? ["confirm_cloud_owner_bulk", "cancel_bot_action"]
     : isCloudReceiptAction
     ? ["confirm_cloud_action", "cancel_bot_action"]
     : isCloudBatchAction
@@ -3012,6 +3158,8 @@ async function acceptCardAction(payload: Record<string, unknown>) {
       openId,
       isCrmReceiptAllocationAction
         ? "已取消本次 CRM 回款分摊。"
+        : isCloudOwnerBulkAction
+        ? "已取消本次华为云负责人批量修改。"
         : isCloudReceiptAction
         ? "已取消本次华为云对账操作。"
         : isCloudBatchAction
@@ -3024,6 +3172,8 @@ async function acceptCardAction(payload: Record<string, unknown>) {
   }
   let selectionJson: string | null = null;
   if (isCrmReceiptAllocationAction) {
+    selectionJson = JSON.stringify({ mode: "execute" });
+  } else if (isCloudOwnerBulkAction) {
     selectionJson = JSON.stringify({ mode: "execute" });
   } else if (isCloudReceiptAction) {
     const scope = text(value.scope) === "row" ? "row" : "all";
@@ -3050,6 +3200,8 @@ async function acceptCardAction(payload: Record<string, unknown>) {
         type: "info",
         content: isCrmReceiptAllocationAction
           ? "正在按预览结果分摊回款并更新账单实收，请稍候"
+          : isCloudOwnerBulkAction
+          ? "正在更新华为云服务映射负责人，请稍候"
           : isCloudReceiptAction
           ? "正在更新华为云对账，请稍候"
           : isCloudBatchAction

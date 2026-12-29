@@ -56,6 +56,11 @@ export type FeishuBotLlmCrmReceiptSyncSlots = {
   customerQuery: string;
 };
 
+export type FeishuBotLlmCloudOwnerException = {
+  matchQuery: string;
+  ownerQuery: string;
+};
+
 export type FeishuBotLlmCloudBatchOperation =
   | ({ type: "receipt" } & FeishuBotLlmCloudReceiptSlots)
   | ({ type: "invoice" } & FeishuBotLlmCloudInvoiceSlots);
@@ -70,6 +75,11 @@ export type FeishuBotLlmDecision =
   | (DecisionBase & { action: "update_cloud_receipt" } & FeishuBotLlmCloudReceiptSlots)
   | (DecisionBase & { action: "issue_cloud_invoice" } & FeishuBotLlmCloudInvoiceSlots)
   | (DecisionBase & { action: "sync_crm_receipts_and_allocate" } & FeishuBotLlmCrmReceiptSyncSlots)
+  | (DecisionBase & {
+      action: "assign_cloud_owners";
+      ownerQuery: string;
+      ownerExceptions: FeishuBotLlmCloudOwnerException[];
+    })
   | (DecisionBase & { action: "cloud_batch"; operations: FeishuBotLlmCloudBatchOperation[] })
   | (DecisionBase & {
       action: "unsupported_bi_receipt_sync" | "cancel" | "help" | "unknown";
@@ -302,6 +312,23 @@ function parseCrmReceiptSyncSlots(raw: Record<string, unknown>): FeishuBotLlmCrm
   };
 }
 
+function parseCloudOwnerExceptionSlots(raw: Record<string, unknown>) {
+  const ownerQuery = strictText(raw.ownerQuery, 80);
+  if (!ownerQuery) return null;
+  const rawExceptions = Array.isArray(raw.ownerExceptions) ? raw.ownerExceptions : [];
+  if (rawExceptions.length > 10) return null;
+  const ownerExceptions: FeishuBotLlmCloudOwnerException[] = [];
+  for (const item of rawExceptions) {
+    const exception = objectValue(item);
+    if (!exception) return null;
+    const matchQuery = cleanText(exception.matchQuery, 120);
+    const exceptionOwnerQuery = cleanText(exception.ownerQuery, 80);
+    if (!matchQuery || !exceptionOwnerQuery) return null;
+    ownerExceptions.push({ matchQuery, ownerQuery: exceptionOwnerQuery });
+  }
+  return { ownerQuery, ownerExceptions };
+}
+
 export function parseFeishuBotLlmResponse(
   content: string,
   options: { minConfidence?: number } = {},
@@ -365,6 +392,10 @@ export function parseFeishuBotLlmResponse(
     const slots = parseCrmReceiptSyncSlots(raw);
     return slots ? { action: "sync_crm_receipts_and_allocate", confidence, ...slots } : null;
   }
+  if (action === "assign_cloud_owners") {
+    const slots = parseCloudOwnerExceptionSlots(raw);
+    return slots ? { action: "assign_cloud_owners", confidence, ...slots } : null;
+  }
   if (action === "cloud_batch") {
     const rawOperations = Array.isArray(raw.operations) ? raw.operations : [];
     if (rawOperations.length < 2 || rawOperations.length > 20) return null;
@@ -427,6 +458,7 @@ function buildSystemPrompt(today: string) {
 - update_cloud_receipt：把华为云某账期客户记录按发票金额填写实收；markCollected 表示是否同时标记已收款。只有用户明确要求“按发票金额/发票数据填写或登记实收”时才使用。
 - issue_cloud_invoice：把华为云某账期客户记录使用本地开票；sendFile 表示是否要求开票后把发票发给用户。
 - sync_crm_receipts_and_allocate：用户要求从 CRM/BI 拉取回款数据，并将其分摊到华为云账单实收时使用。必须提取明确月份到 periods（YYYY-MM，按时间升序）和客户名称到 customerQuery；最多 6 个连续/指定月份。系统会先同步，再只按可靠的系统建议生成待确认分摊卡片，用户点击确认后才写入。
+- assign_cloud_owners：批量设置华为云服务映射负责人。ownerQuery 是默认负责人；ownerExceptions 为例外列表，每项包含匹配客户/账号的 matchQuery 和负责人 ownerQuery。例如“除了Afore选用武立杨外，其他都填入neo”应输出 ownerQuery="neo"、ownerExceptions=[{"matchQuery":"Afore","ownerQuery":"武立杨"}]。仅当用户明确要求修改华为云负责人时使用。
 - cloud_batch：一条消息明确要求两项及以上华为云操作时使用；operations 只允许 receipt 和 invoice 两类。
 - unsupported_bi_receipt_sync：仅用于 CRM/BI 的其他写入操作，或缺少明确月份/客户而无法使用 sync_crm_receipts_and_allocate 的 BI 请求。绝不能把“同步回款并分摊到账单实收”误判成 update_cloud_receipt，也不能仅因为“货款到了/已收款”就选择 update_cloud_receipt。
 - cancel：取消当前操作；help：查看帮助；unknown：不是上述受支持业务指令，或信息不足无法可靠判断。
@@ -443,7 +475,7 @@ function buildSystemPrompt(today: string) {
 - 只返回一个 JSON object，不要 Markdown、解释文字或代码围栏。
 
 通用 JSON 字段（无关字段填 null 或省略）：
-{"action":"","confidence":0,"projectNo":null,"projectQuery":null,"invoiceQuery":null,"customerQuery":null,"period":null,"periods":[],"invoiceMode":null,"amount":null,"amountKind":null,"currency":null,"taxRate":null,"exchangeRate":null,"invoiceDate":null,"dueDate":null,"comment":null,"markCollected":false,"sendFile":false,"receiptDate":null,"operations":[]}
+{"action":"","confidence":0,"projectNo":null,"projectQuery":null,"invoiceQuery":null,"customerQuery":null,"period":null,"periods":[],"invoiceMode":null,"amount":null,"amountKind":null,"currency":null,"taxRate":null,"exchangeRate":null,"invoiceDate":null,"dueDate":null,"comment":null,"markCollected":false,"sendFile":false,"receiptDate":null,"ownerQuery":null,"ownerExceptions":[],"operations":[]}
 
 华为云批处理 operations 示例：
 {"type":"receipt","period":"2026-10","customerQuery":"hengshan","markCollected":true,"receiptDate":null}
