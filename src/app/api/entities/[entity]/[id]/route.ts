@@ -14,6 +14,7 @@ import { assertPurchaseItemPowerPricingStorage, persistPurchaseItemPowerPricing,
 import { getOperationRequestId, recordOperationLog } from "@/lib/operation-log";
 import { getPermissionDomainKey } from "@/lib/permission-definitions";
 import { describeExchangeRateWriteError, prepareExchangeRateWrite } from "@/lib/exchange-rate-service";
+import { resolveCustomerOpportunityLink } from "@/lib/customer-opportunity-link";
 import {
   assertInstanceContractKeyMutable,
   assertInstanceContractManagementFeeRecalcAllowed,
@@ -110,6 +111,15 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ ent
       if (String(body.status ?? current.status ?? "draft") === "confirmed") {
         return NextResponse.json({ error: "客户PO请通过确认操作确认，不能直接修改状态" }, { status: 400 });
       }
+      const resolved = await resolveCustomerOpportunityLink({
+        customerId: body.customerId ?? current.customerId,
+        opportunityId: body.opportunityId ?? current.opportunityId,
+        prospectId: body.prospectId ?? current.prospectId,
+        requireWhenMultiple: true,
+      });
+      body.customerId = resolved.customerId ?? body.customerId ?? current.customerId ?? null;
+      body.prospectId = resolved.prospectId ?? body.prospectId ?? current.prospectId ?? null;
+      body.opportunityId = resolved.opportunityId;
     } catch (error) {
       return NextResponse.json({ error: error instanceof Error ? error.message : "客户PO校验失败" }, { status: 400 });
     }

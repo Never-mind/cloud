@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 import { queryRowsRaw } from "@/lib/db";
-import { CLOUD_COLLECTION_PAID_SQL, resolveCloudRowsDisplayNames } from "@/lib/cloud-service";
+import { buildCloudRowWhere, cloudRowSortOrder, resolveCloudRowsDisplayNames } from "@/lib/cloud-service";
 import { collectionAmount, collectionCurrency, collectionStatus, collectionUsdAmount } from "@/lib/cloud-collection";
-import { appendCloudPeriodConditions, CloudPeriodFilterError } from "@/lib/cloud-period-filter";
+import { CloudPeriodFilterError } from "@/lib/cloud-period-filter";
+import { attachEffectiveBusinessOwners } from "@/lib/business-owner-service";
+import { mineOwnerOpenIdForRequest } from "@/lib/business-owner-request";
 
 function collectionExportRow(row: Record<string, unknown>) {
   const receivable = Number(row.customerReceivableTotalAmount ?? row.customerReceivable ?? 0) || 0;
@@ -11,6 +13,7 @@ function collectionExportRow(row: Record<string, unknown>) {
   const status = collectionStatus(row);
   return {
     "账期": row.period,
+    "负责人": row.businessOwnerName,
     "客户": row.customer,
     "华为ID": row.account,
     "客户应收（含税 USD）": receivable,
@@ -31,38 +34,32 @@ function collectionExportRow(row: Record<string, unknown>) {
 
 export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
-  const keyword = params.get("keyword")?.trim() ?? "";
-  const collected = params.get("collected")?.trim() ?? "";
-  const collectionStatusParam = params.get("collectionStatus")?.trim() ?? "";
   const collectionView = params.get("view")?.trim() === "collection";
-  const conditions: string[] = [];
-  const values: Record<string, unknown> = {};
-  try { appendCloudPeriodConditions(params, conditions, values); }
-  catch (error) {
+  let where = "";
+  let values: Record<string, unknown> = {};
+  let orderBy = "";
+  try {
+    const mineOwnerOpenId = await mineOwnerOpenIdForRequest(request, params);
+    ({ where, values } = buildCloudRowWhere(params, { currentOwnerOpenId: mineOwnerOpenId }));
+    orderBy = cloudRowSortOrder(params) || "ORDER BY period DESC, updatedAt DESC";
+  } catch (error) {
     if (error instanceof CloudPeriodFilterError) return NextResponse.json({ error: error.message }, { status: 400 });
     throw error;
   }
-  if (collected === "0" || collected === "1") {
-    conditions.push("collected = :collected");
-    values.collected = Number(collected);
-  }
-  if (collectionStatusParam === "open") {
-    conditions.push(`NOT ${CLOUD_COLLECTION_PAID_SQL}`);
-  }
-  /**
-   * 客户 / 供应商名称可能与列表口径不一致：列表是按账号映射 + 档案 ID 现算的，
-   * 表里存的只是当时的文本。这里走同一套解析，导出结果才与页面一致；
-   * 关键词也在解析后再匹配（否则按新简称搜不到旧文本）。
-   */
   const resolvedRows = await resolveCloudRowsDisplayNames(
-    await queryRowsRaw<Record<string, unknown>>(`SELECT * FROM merge_cloud_rows ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""} ORDER BY period DESC, updatedAt DESC`, values),
+    await queryRowsRaw<Record<string, unknown>>(`SELECT * FROM merge_cloud_rows ${where} ${orderBy}`, values),
   );
-  const rows = keyword
-    ? resolvedRows.filter((row) => ["customer", "account", "batchCode", "supplierName", "bankSerialNo"]
-      .some((field) => String(row[field] ?? "").toLowerCase().includes(keyword.toLowerCase())))
-    : resolvedRows;
+  const rows = await attachEffectiveBusinessOwners(
+    "cloud",
+    "cloud_row",
+    resolvedRows,
+    (row) => ({
+      accountId: String(row.mappingId ?? "").trim(),
+      customerId: String(row.customerId ?? "").trim(),
+    }),
+  );
   const worksheet = XLSX.utils.json_to_sheet(rows.map((row) => collectionView ? collectionExportRow(row) : {
-    "账期": row.period, "客户名称": row.customer, "华为ID": row.account, "华为对账人": row.cloudReconciler,
+    "账期": row.period, "负责人": row.businessOwnerName, "客户名称": row.customer, "华为ID": row.account, "华为对账人": row.cloudReconciler,
     "目录价（USD）": row.catalogAmount, "伙伴结算金额（USD）": row.partnerAmount, "代金券-客户（USD）": row.voucherCustomerAmount, "代金券-供应商（USD）": row.voucherSupplierAmount,
     "承接单位→供应商": `${row.supplierPayablePayer ?? "承接单位"} → ${row.supplierPayablePayee ?? "供应商"}`,
     "供应商应付（不含税）": row.supplierPayableNetAmount ?? row.supplierPayable, "供应商税率": row.supplierTaxRate, "供应商税金": row.supplierTaxAmount,

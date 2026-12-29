@@ -8,6 +8,8 @@ import { normalizeTemporalFields } from "./display-format";
 import type { OperationActor } from "./operation-actor";
 import { appendTableInFilter, getTableSort, listSqlFilterOptions } from "./table-query";
 import { customerDisplaySql } from "./customer-display";
+import { attachEffectiveBusinessOwners, inheritProjectOwnerFromLead } from "./business-owner-service";
+import { listCustomerOpportunities } from "./customer-opportunity-link";
 
 const SETTLEMENT_CURRENCIES = ["CNY", "USD", "MXN"] as const;
 type SettlementCurrency = (typeof SETTLEMENT_CURRENCIES)[number];
@@ -25,6 +27,11 @@ type SettlementProject = {
   quotationNo: string;
   opportunityId: string | null;
   opportunityName: string | null;
+  leadOwnerName?: string | null;
+  businessOwnerOpenId?: string;
+  businessOwnerName?: string;
+  businessOwnerSource?: string;
+  businessOwners?: Array<{ ownerOpenId: string; ownerName: string; source: string; isPrimary: boolean }>;
   projectName: string | null;
   customerId: string | null;
   customerName: string | null;
@@ -751,11 +758,27 @@ async function detailRows(projectId: string) {
 
 export async function getSettlementProjectDetail(projectId: string): Promise<SettlementDetail> {
   const project = await recalculateProject(projectId);
+  const [opportunity] = project.opportunityId
+    ? await queryRows<{ ownerName: string | null; name: string | null }>(
+      "SELECT ownerName,name FROM merge_common_crm_opportunities WHERE id=:id LIMIT 1",
+      { id: project.opportunityId },
+    )
+    : [];
+  const [ownedProject] = await attachEffectiveBusinessOwners(
+    "project",
+    "settlement_project",
+    [{
+      ...project,
+      opportunityName: opportunity?.name ?? null,
+      leadOwnerName: opportunity?.ownerName ?? null,
+    }],
+    (row) => ({ customerId: text(row.customerId), leadOwnerName: text(row.leadOwnerName) }),
+  );
   const rows = await detailRows(projectId);
   // 已取消的行不进「未采购/已采购」两个待办列表（它们只是留档）
   const visibleItems = rows.items.filter((item) => !item.cancelledAt);
   return {
-    project,
+    project: ownedProject,
     ...rows,
     summary: buildChangeSummary(rows.items),
     unpurchasedItems: visibleItems.filter((item) => !item.ordered),
@@ -763,10 +786,135 @@ export async function getSettlementProjectDetail(projectId: string): Promise<Set
   };
 }
 
+export async function updateSettlementProjectOpportunity(
+  projectId: string,
+  opportunityIdValue: unknown,
+  actor: OperationActor | null,
+) {
+  const projectKey = text(projectId);
+  const opportunityId = text(opportunityIdValue);
+  const [project] = await queryRows<Row>(
+    "SELECT id,customerId,quotationId,opportunityId FROM merge_po_settlement_projects WHERE id=:projectId LIMIT 1",
+    { projectId: projectKey },
+  );
+  if (!project) throw new Error("项目结算不存在");
+
+  let opportunity: Row | undefined;
+  if (opportunityId) {
+    [opportunity] = await queryRows<Row>(
+      "SELECT id,name,customerId,prospectId FROM merge_common_crm_opportunities WHERE id=:id LIMIT 1",
+      { id: opportunityId },
+    );
+    if (!opportunity) throw new Error("所选CRM商机不存在");
+    const opportunityCustomerId = text(opportunity.customerId);
+    const projectCustomerId = text(project.customerId);
+    if (opportunityCustomerId && projectCustomerId && opportunityCustomerId !== projectCustomerId) {
+      throw new Error("所选CRM商机不属于该项目客户");
+    }
+  }
+
+  const nextOpportunityId = opportunityId || null;
+  const prospectId = text(opportunity?.prospectId);
+  const actorParams = actor ? { userId: actor.userId, userName: actor.displayName } : {};
+  await execute(
+    `UPDATE merge_po_settlement_projects
+        SET opportunityId=:opportunityId, updatedAt=CURRENT_TIMESTAMP${actor ? ", updatedByUserId=:userId, updatedByName=:userName" : ""}
+      WHERE id=:projectId`,
+    { projectId: projectKey, opportunityId: nextOpportunityId, ...actorParams },
+  );
+
+  const quotationId = text(project.quotationId);
+  let sourcePoId = "";
+  if (quotationId) {
+    const [quotation] = await queryRows<Row>(
+      "SELECT id,sourcePoId FROM merge_po_quotations WHERE id=:id LIMIT 1",
+      { id: quotationId },
+    );
+    sourcePoId = text(quotation?.sourcePoId);
+    await execute(
+      `UPDATE merge_po_quotations
+          SET opportunityId=:opportunityId,
+              prospectId=COALESCE(NULLIF(:prospectId,''), prospectId),
+              updatedAt=CURRENT_TIMESTAMP${actor ? ", updatedByUserId=:userId, updatedByName=:userName" : ""}
+        WHERE id=:id`,
+      { id: quotationId, opportunityId: nextOpportunityId, prospectId, ...actorParams },
+    );
+  }
+  if (sourcePoId) {
+    await execute(
+      `UPDATE merge_po_customer_pos
+          SET opportunityId=:opportunityId,
+              prospectId=COALESCE(NULLIF(:prospectId,''), prospectId),
+              updatedAt=CURRENT_TIMESTAMP${actor ? ", updatedByUserId=:userId, updatedByName=:userName" : ""}
+        WHERE id=:id`,
+      { id: sourcePoId, opportunityId: nextOpportunityId, prospectId, ...actorParams },
+    );
+  }
+
+  return getSettlementProjectDetail(projectKey);
+}
+
 const quotedPurchaseCostExpression = "CASE WHEN EXISTS (SELECT 1 FROM merge_po_quotation_items quoteItemExists WHERE quoteItemExists.quotationId = p.quotationId) THEN COALESCE((SELECT SUM(quoteItem.ddpTotalUsd) FROM merge_po_quotation_items quoteItem WHERE quoteItem.quotationId = p.quotationId), 0) ELSE p.quotedPurchaseCostUsd END";
 const quotedSalesRevenueExpression = "CASE WHEN EXISTS (SELECT 1 FROM merge_po_quotation_items quoteItemExists WHERE quoteItemExists.quotationId = p.quotationId) THEN COALESCE((SELECT SUM(quoteItem.revenueUsd) FROM merge_po_quotation_items quoteItem WHERE quoteItem.quotationId = p.quotationId), 0) ELSE p.quotedSalesRevenueUsd END";
 const projectCustomerDisplay = customerDisplaySql("c", "p.customerName", "p.customerId");
 const quotationCustomerDisplay = customerDisplaySql("c", "q.customerId");
+
+const settlementRuleOwnerWhereSql = `ownerDefault.moduleKey='project' AND ownerDefault.enabled=1
+  AND ((ownerDefault.scopeType='customer' AND ownerDefault.scopeId=p.customerId)
+    OR (ownerDefault.scopeType='module' AND ownerDefault.scopeId='*'))`;
+const settlementRuleOwnerOrderSql = `CASE ownerDefault.scopeType
+    WHEN 'account' THEN 0 WHEN 'customer' THEN 1 WHEN 'country' THEN 2 ELSE 3 END,
+  ownerDefault.updatedAt DESC,ownerDefault.id`;
+const settlementLeadEmployeeCountSql = `(SELECT COUNT(*)
+  FROM merge_common_feishu_employees leadEmployee
+  WHERE leadEmployee.active=1 AND leadEmployee.isResigned=0
+    AND LOWER(REPLACE(leadEmployee.name, ' ', '')) = LOWER(REPLACE(TRIM(COALESCE(opportunity.ownerName, '')), ' ', '')))`;
+const settlementOwnerNameSql = `COALESCE(
+  (SELECT COALESCE(NULLIF(employee.name, ''), assignment.ownerNameSnapshot, assignment.ownerOpenId)
+     FROM merge_common_business_owner_assignments assignment
+     LEFT JOIN merge_common_feishu_employees employee ON employee.openId=assignment.ownerOpenId
+    WHERE assignment.entityType='settlement_project' AND assignment.entityId=p.id
+    ORDER BY assignment.isPrimary DESC,assignment.createdAt,assignment.ownerOpenId
+    LIMIT 1),
+  (SELECT COALESCE(NULLIF(employee.name, ''), ownerDefault.ownerNameSnapshot, ownerDefault.ownerOpenId)
+     FROM merge_common_business_owner_defaults ownerDefault
+     LEFT JOIN merge_common_feishu_employees employee ON employee.openId=ownerDefault.ownerOpenId
+    WHERE ${settlementRuleOwnerWhereSql}
+    ORDER BY ${settlementRuleOwnerOrderSql}
+    LIMIT 1),
+  CASE
+    WHEN ${settlementLeadEmployeeCountSql} = 1 THEN (
+      SELECT leadEmployee.name
+        FROM merge_common_feishu_employees leadEmployee
+       WHERE leadEmployee.active=1 AND leadEmployee.isResigned=0
+         AND LOWER(REPLACE(leadEmployee.name, ' ', '')) = LOWER(REPLACE(TRIM(COALESCE(opportunity.ownerName, '')), ' ', ''))
+       LIMIT 1
+    )
+    ELSE '待分配'
+  END
+)`;
+const settlementOwnerOpenIdSql = `COALESCE(
+  (SELECT assignment.ownerOpenId
+     FROM merge_common_business_owner_assignments assignment
+    WHERE assignment.entityType='settlement_project' AND assignment.entityId=p.id
+    ORDER BY assignment.isPrimary DESC,assignment.createdAt,assignment.ownerOpenId
+    LIMIT 1),
+  (SELECT ownerDefault.ownerOpenId
+     FROM merge_common_business_owner_defaults ownerDefault
+    WHERE ${settlementRuleOwnerWhereSql}
+    ORDER BY ${settlementRuleOwnerOrderSql}
+    LIMIT 1),
+  CASE
+    WHEN ${settlementLeadEmployeeCountSql} = 1 THEN (
+      SELECT leadEmployee.openId
+        FROM merge_common_feishu_employees leadEmployee
+       WHERE leadEmployee.active=1 AND leadEmployee.isResigned=0
+         AND LOWER(REPLACE(leadEmployee.name, ' ', '')) = LOWER(REPLACE(TRIM(COALESCE(opportunity.ownerName, '')), ' ', ''))
+       LIMIT 1
+    )
+    ELSE ''
+  END
+)`;
 
 const settlementListExpressions: Record<string, string> = {
   projectNo: "p.projectNo",
@@ -775,6 +923,7 @@ const settlementListExpressions: Record<string, string> = {
   customerName: projectCustomerDisplay,
   contractingUnitName: "COALESCE(NULLIF(u.shortName, ''), NULLIF(u.entityName, ''), NULLIF(u.name, ''), NULLIF(p.contractingUnitName, ''), p.contractingUnitId, '')",
   status: "p.status",
+  businessOwnerName: settlementOwnerNameSql,
   quotedPurchaseCostUsd: quotedPurchaseCostExpression,
   purchasedCostUsd: "p.purchasedCostUsd",
   quotedSalesRevenueUsd: quotedSalesRevenueExpression,
@@ -798,7 +947,7 @@ function settlementListConditions(params: URLSearchParams, values: Row) {
   const keyword = text(params.get("queryKeyword") ?? params.get("keyword"));
   const status = text(params.get("status"));
   if (keyword) {
-    conditions.push(`(p.projectNo LIKE :keyword OR p.quotationNo LIKE :keyword OR p.projectName LIKE :keyword OR ${projectCustomerDisplay} LIKE :keyword OR COALESCE(NULLIF(u.shortName, ''), NULLIF(u.entityName, ''), NULLIF(u.name, ''), NULLIF(p.contractingUnitName, ''), p.contractingUnitId, '') LIKE :keyword OR p.remark LIKE :keyword)`);
+    conditions.push(`(p.projectNo LIKE :keyword OR p.quotationNo LIKE :keyword OR p.projectName LIKE :keyword OR ${projectCustomerDisplay} LIKE :keyword OR COALESCE(NULLIF(u.shortName, ''), NULLIF(u.entityName, ''), NULLIF(u.name, ''), NULLIF(p.contractingUnitName, ''), p.contractingUnitId, '') LIKE :keyword OR ${settlementListExpressions.businessOwnerName} LIKE :keyword OR p.remark LIKE :keyword)`);
     values.keyword = `%${keyword}%`;
   }
   if (SETTLEMENT_STATUSES.includes(status as SettlementProjectStatus)) {
@@ -808,17 +957,22 @@ function settlementListConditions(params: URLSearchParams, values: Row) {
   return conditions;
 }
 
-export async function listSettlementProjectFilterOptions(params: URLSearchParams) {
+export async function listSettlementProjectFilterOptions(
+  params: URLSearchParams,
+  options?: { currentOwnerOpenId?: string },
+) {
   const values: Row = {};
   const field = params.get("field");
   const optionKeyword = text(params.get("keyword")).toLowerCase();
   const queryParams = new URLSearchParams(params);
   if (field === "status") queryParams.delete("keyword");
+  const conditions = settlementListConditions(queryParams, values);
+  appendSettlementMineCondition(conditions, values, params, options);
   const result = await listSqlFilterOptions({
     from: settlementListFrom,
     expressions: settlementListExpressions,
     searchParams: queryParams,
-    conditions: settlementListConditions(queryParams, values),
+    conditions,
     params: values,
   });
   return {
@@ -828,13 +982,33 @@ export async function listSettlementProjectFilterOptions(params: URLSearchParams
   };
 }
 
-export async function listSettlementProjects(params: URLSearchParams) {
+function appendSettlementMineCondition(
+  conditions: string[],
+  values: Row,
+  params: URLSearchParams,
+  options?: { currentOwnerOpenId?: string },
+) {
+  if (params.get("mine") !== "1") return;
+  const ownerOpenId = String(options?.currentOwnerOpenId ?? "").trim();
+  if (!ownerOpenId) {
+    conditions.push("1 = 0");
+    return;
+  }
+  conditions.push(`${settlementOwnerOpenIdSql}=:mineOwnerOpenId`);
+  values.mineOwnerOpenId = ownerOpenId;
+}
+
+export async function listSettlementProjects(
+  params: URLSearchParams,
+  options?: { currentOwnerOpenId?: string },
+) {
   const { pageSize, requestedPage } = pageParams(params);
   const values: Row = {};
   const conditions = settlementListConditions(params, values);
   for (const [field, expression] of Object.entries(settlementListExpressions)) {
     appendTableInFilter(conditions, values, expression, field, params);
   }
+  appendSettlementMineCondition(conditions, values, params, options);
   const where = `WHERE ${conditions.join(" AND ")}`;
   const [{ total }] = await queryRows<{ total: number }>(
     `SELECT COUNT(DISTINCT p.id) AS total FROM ${settlementListFrom} ${where}`,
@@ -848,12 +1022,25 @@ export async function listSettlementProjects(params: URLSearchParams) {
             ${quotedSalesRevenueExpression} AS quotedSalesRevenueUsd,
             ${projectCustomerDisplay} AS customerName,
             opportunity.name AS opportunityName,
+            opportunity.ownerName AS leadOwnerName,
             COALESCE(NULLIF(u.shortName, ''), NULLIF(u.entityName, ''), NULLIF(u.name, ''), NULLIF(p.contractingUnitName, ''), p.contractingUnitId, '') AS contractingUnitName
        FROM ${settlementListFrom}
       ${where} ${getTableSort(params, settlementListExpressions) || "ORDER BY p.createdAt DESC, p.id DESC"} LIMIT :limit OFFSET :offset`,
     { ...values, limit: pageSize, offset: (page - 1) * pageSize },
   );
-  return { items: rows.map(normalizeProject), total: normalizedTotal, page, pageSize, totalPages } satisfies SettlementPage<SettlementProject>;
+  const items = rows.map(normalizeProject);
+  return {
+    items: await attachEffectiveBusinessOwners(
+      "project",
+      "settlement_project",
+      items,
+      (row) => ({ customerId: text(row.customerId), leadOwnerName: text(row.leadOwnerName) }),
+    ),
+    total: normalizedTotal,
+    page,
+    pageSize,
+    totalPages,
+  } satisfies SettlementPage<SettlementProject>;
 }
 
 export async function ensureSettlementProjectForQuotation(quotationId: string, actor: OperationActor | null = null) {
@@ -874,12 +1061,17 @@ export async function ensureSettlementProjectForQuotation(quotationId: string, a
   const quotation = quotations[0];
   if (!quotation) throw new Error("报价单不存在");
   if (quotation.status !== "confirmed") throw new Error("只有已确认报价单才能生成项目结算");
+  let quotationOpportunityId = text(quotation.opportunityId);
+  if (!quotationOpportunityId && text(quotation.customerId)) {
+    const opportunities = await listCustomerOpportunities(quotation.customerId);
+    if (opportunities.length === 1) quotationOpportunityId = text(opportunities[0].id);
+  }
   const existing = await queryRows<SettlementProject>("SELECT * FROM merge_po_settlement_projects WHERE quotationId = :quotationId LIMIT 1", { quotationId: quotation.id });
   if (existing[0]) {
-    if ((!text(existing[0].projectName) && text(quotation.projectName)) || (quotation.opportunityId && !existing[0].opportunityId)) {
+    if ((!text(existing[0].projectName) && text(quotation.projectName)) || (quotationOpportunityId && !existing[0].opportunityId)) {
       await execute(
         "UPDATE merge_po_settlement_projects SET projectName=COALESCE(NULLIF(projectName,''),:projectName),opportunityId=COALESCE(opportunityId,:opportunityId) WHERE id=:id",
-        { id: existing[0].id, projectName: quotation.projectName, opportunityId: quotation.opportunityId },
+        { id: existing[0].id, projectName: quotation.projectName, opportunityId: quotationOpportunityId || null },
       );
     }
     return recalculateProject(existing[0].id);
@@ -920,7 +1112,7 @@ export async function ensureSettlementProjectForQuotation(quotationId: string, a
       customerName: quotation.customerName,
       contractingUnitId: quotation.contractingUnitId,
       contractingUnitName: quotation.contractingUnitName,
-      opportunityId: quotation.opportunityId,
+      opportunityId: quotationOpportunityId || null,
       remark: quotation.remark,
       exchangeRateUsd: numeric(quotation.exchangeRateUsd) || 1,
       exchangeRateMxn: numeric(quotation.exchangeRateMxn) || 1,
@@ -952,6 +1144,12 @@ export async function ensureSettlementProjectForQuotation(quotationId: string, a
         quotedWarehouseCostUsd, quotedSalesRevenueUsd,
       },
     );
+  }
+  try {
+    await inheritProjectOwnerFromLead(projectId, actor);
+  } catch (error) {
+    // 项目创建不因负责人目录尚未迁移而失败；列表仍会按线索负责人动态显示。
+    console.warn("[settlement] 初始化负责人失败:", error instanceof Error ? error.message : error);
   }
   return recalculateProject(projectId);
 }
@@ -1502,6 +1700,7 @@ function projectExportRow(project: SettlementProject) {
     报价单号: project.quotationNo,
     客户: project.customerName || "",
     承接单位: project.contractingUnitName || "",
+    负责人: project.businessOwnerName || "待分配",
     项目名称: project.projectName || project.remark || "",
     "采购成本（未税 USD）": project.quotedPurchaseCostUsd,
     "已采购成本（未税 USD）": project.purchasedCostUsd,
@@ -1522,9 +1721,26 @@ function workbookBuffer(sheets: Record<string, Array<Record<string, unknown>>>) 
   return XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
 }
 
-export async function exportSettlementProjects(params: URLSearchParams) {
-  const result = await listSettlementProjects(new URLSearchParams({ ...Object.fromEntries(params.entries()), page: "1", pageSize: "100" }));
-  return workbookBuffer({ 项目结算: result.items.map(projectExportRow) });
+export async function exportSettlementProjects(
+  params: URLSearchParams,
+  options?: { currentOwnerOpenId?: string },
+) {
+  const query = new URLSearchParams(params);
+  query.delete("page");
+  query.delete("pageSize");
+  query.set("pageSize", "100");
+  const items: SettlementProject[] = [];
+  let page = 1;
+  let total = 0;
+  do {
+    query.set("page", String(page));
+    const result = await listSettlementProjects(query, options);
+    items.push(...result.items);
+    total = result.total;
+    page += 1;
+    if (!result.items.length) break;
+  } while (items.length < total);
+  return workbookBuffer({ 项目结算: items.map(projectExportRow) });
 }
 
 export async function exportSettlementProject(projectId: string) {

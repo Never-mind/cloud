@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { exportSettlementProjects } from "@/lib/settlement-project-service";
+import { mineOwnerOpenIdForRequest } from "@/lib/business-owner-request";
 
 export async function GET(request: NextRequest) {
   try {
-    const buffer = await exportSettlementProjects(request.nextUrl.searchParams);
+    const params = request.nextUrl.searchParams;
+    const mineOwnerOpenId = await mineOwnerOpenIdForRequest(request, params);
+    const buffer = await exportSettlementProjects(params, { currentOwnerOpenId: mineOwnerOpenId });
     return new NextResponse(buffer as unknown as BodyInit, {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

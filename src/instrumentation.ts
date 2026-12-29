@@ -8,5 +8,7 @@ export async function register() {
     startFrappeDemandAutoSync();
     const { startFeishuBotWorker } = await import("./lib/feishu-bot-auto-sync");
     startFeishuBotWorker();
+    const { startFeishuDirectoryAutoSync } = await import("./lib/feishu-directory-auto-sync");
+    startFeishuDirectoryAutoSync();
   }
 }

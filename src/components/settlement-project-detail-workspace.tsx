@@ -26,6 +26,8 @@ import { StickyTable } from "./sticky-table";
 import { TableColumnMenu, type TableFilterOption, type TableSortOrder } from "./table-column-menu";
 import { fetchAllEntityRows } from "@/lib/client-entity-fetch";
 import { normalizeDateOnlyValue } from "@/lib/date-only";
+import { BusinessOwnerPicker, type BusinessOwnerValue } from "./business-owner-picker";
+import { OpportunitySearchSelect, type OpportunityOption } from "./opportunity-search-select";
 import { useWorkspaceDataRefresh } from "@/lib/workspace-events";
 import { FormErrorNotice } from "./form-error-notice";
 
@@ -40,7 +42,16 @@ type Expense = { id: string; type: string; description: string | null; amount: n
 type Sale = { id: string; description: string | null; amount: number; currency: string; priceType: string; taxRate: number; receivedRevenueTaxIncludedUsd: number; receivedRevenueUsd: number; invoiceNo: string | null; receivedAt: string | null; bankSerialNo?: string | null; createdAt: string; updatedAt: string };
 type Attachment = { id: string; projectId: string; invoiceId: string | null; fileName: string; fileType: string | null; fileSize: number; description: string | null; uploadedByName: string | null; uploadedAt: string; createdAt: string; updatedAt: string };
 type Invoice = { id: string; type: string; accountPeriod: string | null; accountingDate: string | null; companyEntity: string | null; invoiceEntity: string | null; companyEntityId: string | null; invoiceEntityId: string | null; invoiceEntityType: "supplier" | "customer" | null; invoiceDate: string | null; invoiceNo: string | null; taxUuid: string | null; invoiceTotal: number; invoiceTaxExcludedTotal: number; taxRate: number; invoiceTaxAmount: number; currency: string; exchangeRate: number; usdAmount: number; receivableDate: string | null; actualReceiptDate: string | null; bankSerialNo?: string | null; isPaid: boolean; isInvoiced: boolean; paymentApprovalStatus?: string | null; paymentApprovalNo?: string | null; paymentApprovalCostProject?: string | null; paymentConfirmedAt?: string | null; attachments?: Attachment[]; createdAt: string; updatedAt: string };
-type Project = { id: string; projectNo: string; quotationId: string; quotationNo: string; projectName: string | null; customerName: string | null; contractingUnitName: string | null; remark: string | null; exchangeRateUsd: number; exchangeRateMxn: number; quotedPurchaseCostUsd: number; purchasedCostUsd: number; quotedSalesRevenueUsd: number; receivedRevenueTaxIncludedUsd: number; receivedRevenueUsd: number; grossProfitUsd: number; status: string; createdByName: string | null; updatedByName: string | null; confirmedByName: string | null; createdAt: string; updatedAt: string; confirmedAt: string | null; procurementCompletedAt: string | null; acceptanceStartedAt: string | null; acceptanceCompletedAt: string | null; closedAt: string | null };
+type Project = { id: string; projectNo: string; quotationId: string; quotationNo: string; projectName: string | null; customerId: string | null; customerName: string | null; opportunityId: string | null; opportunityName: string | null; contractingUnitName: string | null; remark: string | null; exchangeRateUsd: number; exchangeRateMxn: number; quotedPurchaseCostUsd: number; purchasedCostUsd: number; quotedSalesRevenueUsd: number; receivedRevenueTaxIncludedUsd: number; receivedRevenueUsd: number; grossProfitUsd: number; status: string; businessOwnerName?: string; businessOwnerSource?: string; businessOwners?: Array<{ ownerOpenId: string; ownerName: string; source: string; isPrimary: boolean }>; createdByName: string | null; updatedByName: string | null; confirmedByName: string | null; createdAt: string; updatedAt: string; confirmedAt: string | null; procurementCompletedAt: string | null; acceptanceStartedAt: string | null; acceptanceCompletedAt: string | null; closedAt: string | null };
+
+function projectOwnerValues(project: Project): BusinessOwnerValue[] {
+  if (Array.isArray(project.businessOwners)) {
+    return project.businessOwners.map((owner) => ({ openId: owner.ownerOpenId, name: owner.ownerName })).filter((owner) => owner.openId);
+  }
+  const ids = String((project as unknown as Record<string, unknown>).businessOwnerOpenId ?? "").split(",").filter(Boolean);
+  const names = String(project.businessOwnerName ?? "").split("、");
+  return ids.map((openId, index) => ({ openId, name: names[index] || openId }));
+}
 type Detail = { project: Project; items: Item[]; summary: SettlementChangeSummary; unpurchasedItems: Item[]; purchasedItems: Item[]; expenses: Expense[]; sales: Sale[]; invoices: Invoice[]; attachments: Attachment[] };
 type TableRow = Record<string, unknown>;
 type Row = TableRow & { id?: string };
@@ -241,6 +252,20 @@ export function SettlementProjectDetailWorkspace() {
   if (!detail) return <Panel className="p-8 text-sm text-ink-3">{error || <LoadingBlock />}</Panel>;
 
   const project = detail.project;
+  async function updateProjectOpportunity(option: OpportunityOption | null) {
+    const opportunityId = String(option?.id ?? "").trim();
+    if (opportunityId === String(project.opportunityId ?? "").trim()) return;
+    try {
+      await write(
+        `/api/po/settlement-projects/${encodeURIComponent(projectId)}/opportunity`,
+        "PUT",
+        { opportunityId },
+      );
+      setNotice(opportunityId ? "关联商机已更新，并同步到报价单和客户PO" : "已清除关联商机");
+    } catch {
+      // write() 已把错误显示在页面顶部
+    }
+  }
   const readOnly = project.status === "closed";
   const nextStatus = project.status === "purchasing" ? "procurement_completed" : project.status === "procurement_completed" ? "accepting" : project.status === "accepting" ? "acceptance_completed" : project.status === "acceptance_completed" ? "closed" : "";
   const canCompleteProcurement = project.status === "purchasing" && detail.items.length > 0 && detail.items.every((item) => item.ordered);
@@ -355,6 +380,7 @@ export function SettlementProjectDetailWorkspace() {
       <div className="flex flex-wrap items-center gap-3">
         <button className="inline-flex items-center gap-1 text-sm text-primary hover:underline" type="button" onClick={() => openRoute("/po/settlement-projects", "项目结算")}><ArrowLeft size={15} />返回项目结算</button>
         <span className="text-line">/</span><h1 className="text-xl font-medium text-ink">{project.projectNo}</h1><span className={`rounded px-2 py-1 text-xs ${statusClass(project.status)}`}>{statusLabel(project.status)}</span>
+        <BusinessOwnerPicker compact entityId={project.id} entityType="settlement_project" moduleKey="project" onChanged={() => void load()} owners={projectOwnerValues(project)} source={project.businessOwnerSource} />
         <div className="ml-auto flex gap-2"><a className="inline-flex h-9 items-center gap-1 rounded border border-line bg-white px-3 text-sm text-ink-2 hover:opacity-85" href={`/api/po/settlement-projects/${encodeURIComponent(projectId)}/export`}><Download size={15} />导出</a>{nextStatus ? <Button tone={nextStatus === "closed" ? "success" : "primary"} disabled={busy || (nextStatus === "procurement_completed" && !canCompleteProcurement)} onClick={() => void changeStatus()}><Check size={15} />{nextStatus === "procurement_completed" ? "采购完成" : nextStatus === "accepting" ? "进入验收" : nextStatus === "acceptance_completed" ? "验收完成" : "完结项目"}</Button> : null}</div>
       </div>
       <FormErrorNotice message={error} />
@@ -399,7 +425,24 @@ export function SettlementProjectDetailWorkspace() {
           {hasCustomerChange ? <div><span className="block text-xs text-ink-3">实际毛利 − 变更后毛利</span><strong className="mt-1 block">{money(moneyNumber(project.grossProfitUsd - settledProfitUsd))}</strong></div> : null}
           <div><span className="block text-xs text-ink-3">预计毛利率 → 实际毛利率</span><strong className="mt-1 block">{marginText(changeSummary.quoteRevenueUsd, quoteProfitUsd)} → {marginText(project.receivedRevenueUsd, project.grossProfitUsd)}</strong></div>
         </div>
-        <div className="grid gap-3 border-t border-line-soft p-4 text-sm md:grid-cols-3"><Info label="报价单号" value={project.quotationNo} link={() => openRoute(`/quotation/list?keyword=${encodeURIComponent(project.quotationNo)}`, "报价列表")} /><Info label="客户" value={project.customerName || "-"} /><Info label="承接单位" value={project.contractingUnitName || "-"} /><Info label="项目名称" value={project.projectName || "-"} /><Info label="备注" value={project.remark || "-"} /></div>
+        <div className="grid gap-3 border-t border-line-soft p-4 text-sm md:grid-cols-3">
+          <Info label="报价单号" value={project.quotationNo} link={() => openRoute(`/quotation/list?keyword=${encodeURIComponent(project.quotationNo)}`, "报价列表")} />
+          <Info label="客户" value={project.customerName || "-"} />
+          <div>
+            <span className="mb-1 block text-xs text-ink-3">关联商机</span>
+            <OpportunitySearchSelect
+              clearable
+              customerId={project.customerId ?? ""}
+              disabled={busy}
+              selectedLabel={project.opportunityName ?? ""}
+              value={project.opportunityId ?? ""}
+              onChange={(option) => void updateProjectOpportunity(option)}
+            />
+          </div>
+          <Info label="承接单位" value={project.contractingUnitName || "-"} />
+          <Info label="项目名称" value={project.projectName || "-"} />
+          <Info label="备注" value={project.remark || "-"} />
+        </div>
       </Panel>
       <div className="flex border-b border-line"><TabButton active={tab === "detail"} onClick={() => setTab("detail")}>结算详情</TabButton><TabButton active={tab === "invoices"} onClick={() => setTab("invoices")}>发票管理（{detail.invoices.length}）</TabButton><TabButton active={tab === "attachments"} onClick={() => setTab("attachments")}>附件管理（{detail.attachments.filter((item) => !item.invoiceId).length}）</TabButton></div>
       {tab === "detail" ? <fieldset className="min-w-0"><DetailSections detail={detail} itemDrafts={itemDrafts} editingItemRows={editingItemRows} selected={selected} busy={busy} importingItems={importingItems} expenseDraft={expenseDraft} saleDraft={saleDraft} editingExpense={editingExpense} editingSale={editingSale} unpurchased={unpurchasedPage} purchased={purchasedPage} expenses={expensesPage} sales={salesPage} pageSizes={pageSizes} states={tableStates} onState={updateTableState} onPage={(key, page) => setPages((current) => ({ ...current, [key]: page }))} onPageSize={(key, pageSize) => { setPageSizes((current) => ({ ...current, [key]: pageSize })); setPages((current) => ({ ...current, [key]: 1 })); }} onSelect={setSelected} onItemChange={(itemId, key, value) => setItemDrafts((current) => ({ ...current, [itemId]: { ...current[itemId], [key]: value } }))} onEditItem={(itemId) => { const item = detail.purchasedItems.find((candidate) => candidate.id === itemId); if (!item) return; setItemDrafts((current) => ({ ...current, [itemId]: draftItem(item) })); setEditingItemRows((current) => ({ ...current, [itemId]: true })); }} onOrder={() => void orderItems()} onImportItems={(file) => void importUnpurchasedItems(file)} onSaveItem={(itemId) => void write(`/api/po/settlement-projects/${encodeURIComponent(projectId)}/items/${encodeURIComponent(itemId)}`, "PUT", { ...itemDrafts[itemId], purchaseQty: Number(itemDrafts[itemId]?.purchaseQty || 0), purchaseUnitPrice: Number(itemDrafts[itemId]?.purchaseUnitPrice || 0), taxRate: Number(itemDrafts[itemId]?.taxRate || 0) })} onReturn={(itemId) => void write(`/api/po/settlement-projects/${encodeURIComponent(projectId)}/items/${encodeURIComponent(itemId)}`, "DELETE")} onExpenseChange={(id, key, value) => setEditingExpense((current) => ({ ...current, [id]: { ...current[id], [key]: value } }))} onEditExpense={(entry) => setEditingExpense((current) => ({ ...current, [entry.id]: draftExpense(entry) }))} onSaleChange={(id, key, value) => setEditingSale((current) => ({ ...current, [id]: { ...current[id], [key]: value } }))} onEditSale={(entry) => setEditingSale((current) => ({ ...current, [entry.id]: draftSale(entry) }))} onSaveExpense={(id) => void write(`/api/po/settlement-projects/${encodeURIComponent(projectId)}/expenses/${encodeURIComponent(id)}`, "PUT", toExpense(editingExpense[id]))} onDeleteExpense={(id) => void write(`/api/po/settlement-projects/${encodeURIComponent(projectId)}/expenses/${encodeURIComponent(id)}`, "DELETE")} onSaveSale={(id) => void write(`/api/po/settlement-projects/${encodeURIComponent(projectId)}/sales/${encodeURIComponent(id)}`, "PUT", toSale(editingSale[id]))} onDeleteSale={(id) => void write(`/api/po/settlement-projects/${encodeURIComponent(projectId)}/sales/${encodeURIComponent(id)}`, "DELETE")} onExpenseDraftChange={(key, value) => setExpenseDraft((current) => ({ ...current, [key]: value }))} onSaleDraftChange={(key, value) => setSaleDraft((current) => ({ ...current, [key]: value }))} onAddExpense={() => void addExpense()} onAddSale={() => void addSale()} onOpenChangeModal={() => setChangeModalOpen(true)} /></fieldset> : null}

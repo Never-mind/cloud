@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "schema:business-owners": "tsx scripts/migrate-business-owners.ts",
+    "sync:business-owner-directory": "tsx scripts/sync-business-owner-directory.ts",
+    "data:backfill-opportunity-links": "tsx scripts/backfill-opportunity-links.ts",
     "schema:internal-fee-jc": "tsx scripts/migrate-internal-service-fee-jc.ts",
     "schema:internal-fee-reporting": "tsx scripts/migrate-internal-service-fee-reporting.ts",
     "schema:internal-fee-spares": "tsx scripts/migrate-internal-service-fee-spares.ts",

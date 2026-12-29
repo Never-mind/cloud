@@ -6,12 +6,13 @@ import type { ServiceFeeRepaymentStatus } from "@/lib/service-fee-finance-status
 import Link from "next/link";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { InvoiceDraftModal, type InvoiceDraftMode } from "./invoice-draft-modal";
-import { CheckCircle2, ChevronDown, ChevronRight, FileDown, RefreshCw, Search, Trash2 } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, FileDown, RefreshCw, Search, Trash2, UserRound } from "lucide-react";
 import { fetchAllEntityRows } from "@/lib/client-entity-fetch";
 import { formatDisplayValue } from "@/lib/display-format";
 import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
 import { postWorkspaceMessage } from "@/lib/tab-workspace";
 import { PaginationBar } from "./pagination-bar";
+import { BusinessOwnerPicker, type BusinessOwnerValue } from "./business-owner-picker";
 import { StickyTable } from "./sticky-table";
 import { TableColumnMenu, type TableFilterOption, type TableSortOrder } from "./table-column-menu";
 import { useRequestGuard } from "@/lib/table-query-client";
@@ -35,6 +36,19 @@ import {
 } from "./statement-field-settings";
 
 type Row = Record<string, string | number | boolean | null>;
+
+function statementBusinessOwners(row: Row): BusinessOwnerValue[] {
+  const raw = row as unknown as Record<string, unknown>;
+  if (Array.isArray(raw.businessOwners)) {
+    return (raw.businessOwners as Array<Record<string, unknown>>).map((owner) => ({
+      openId: String(owner.ownerOpenId ?? ""),
+      name: String(owner.ownerName ?? ""),
+    })).filter((owner) => owner.openId);
+  }
+  const ids = String(raw.businessOwnerOpenId ?? "").split(",").filter(Boolean);
+  const names = String(raw.businessOwnerName ?? "").split("、");
+  return ids.map((openId, index) => ({ openId, name: names[index] || openId }));
+}
 type ListResponse = { rows: Row[]; total: number; page: number; pageSize: number; totalPages: number };
 type RepaymentDraft = {
   snapshotNo: string;
@@ -75,6 +89,7 @@ const columns: ServiceFeeColumn[] = [
   { key: "snapshotNo", label: "对账单号", defaultVisible: true, sortable: true, filterable: true },
   { key: "writeOffMonth", label: "核销月份", defaultVisible: true, sortable: true, filterable: true },
   { key: "countryCode", label: "国家", defaultVisible: true, sortable: true, filterable: true },
+  { key: "businessOwnerName", label: "负责人", defaultVisible: true, sortable: true, filterable: true },
   { key: "billingTotal", label: "月账单金额", defaultVisible: true, sortable: true, filterable: true },
   { key: "prepaymentTotal", label: "预付款金额", defaultVisible: true, sortable: true, filterable: true },
   { key: "customerReceivable", label: "客户应收（含税）", defaultVisible: true, sortable: true, filterable: true },
@@ -112,7 +127,7 @@ const columns: ServiceFeeColumn[] = [
 ];
 // 仅用于字段设置的分组；保持原列键和主表顺序，兼容已保存的显示偏好。
 const fieldGroups: Record<string, string[]> = {
-  "基本信息": ["snapshotNo", "writeOffMonth", "countryCode"],
+  "基本信息": ["snapshotNo", "writeOffMonth", "countryCode", "businessOwnerName"],
   "金额": ["billingTotal", "prepaymentTotal"],
   "客户应收": ["customerReceivable", "serviceFeeCurrency", "serviceFeeTotalExcludingTax", "vatRate", "receivableTaxAmount", "receivablePayerName", "receivablePayeeName"],
   "客户实收": ["customerReceived", "repaymentCurrency", "repaymentAmountExcludingTax", "repaymentVatRate", "repaymentTaxAmount", "repaymentPayerName", "repaymentPayeeName", "repaymentDate", "bankSerialNo"],
@@ -131,6 +146,7 @@ export function ServiceFeeStatementsPage() {
   const [status, setStatus] = useState("");
   const [invoiceStatus, setInvoiceStatus] = useState("");
   const [repaymentStatus, setRepaymentStatus] = useState("");
+  const [mineOnly, setMineOnly] = useState(false);
   const [undertakingUnits, setUndertakingUnits] = useState<Row[]>([]);
   const [customers, setCustomers] = useState<Row[]>([]);
   const unitOptions = useMemo(() => invoicePartnerOptions(undertakingUnits, "undertakingUnits"), [undertakingUnits]);
@@ -144,6 +160,8 @@ export function ServiceFeeStatementsPage() {
   const [attachmentVersion, setAttachmentVersion] = useState(0);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [showFieldSettings, setShowFieldSettings] = useState(false);
+  const [showOwnerDefaults, setShowOwnerDefaults] = useState(false);
+  const [countryOwnerRules, setCountryOwnerRules] = useState<Record<string, BusinessOwnerValue[]>>({});
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [total, setTotal] = useState(0);
@@ -164,6 +182,7 @@ export function ServiceFeeStatementsPage() {
       if (value.trim()) params.set(key, value.trim());
     }
     if (sortField && sortOrder) { params.set("sortField", sortField); params.set("sortOrder", sortOrder); }
+    if (mineOnly) params.set("mine", "1");
     for (const [key, values] of Object.entries(columnFilters)) values.forEach((value) => params.append(`filter.${key}`, value));
     return params;
   }
@@ -212,10 +231,11 @@ export function ServiceFeeStatementsPage() {
     }
     setPage(1);
     void loadData(1);
-  }, [columnFilters, sortField, sortOrder]);
+  }, [columnFilters, sortField, sortOrder, mineOnly]);
 
   async function loadColumnOptions(field: string, optionKeyword: string): Promise<TableFilterOption[]> {
     const params = new URLSearchParams({ field });
+    if (mineOnly) params.set("mine", "1");
     if (optionKeyword.trim()) params.set("keyword", optionKeyword.trim());
     for (const [key, values] of Object.entries(columnFilters)) {
       if (key === field) continue;
@@ -521,11 +541,29 @@ export function ServiceFeeStatementsPage() {
     setExpanded(Object.fromEntries(rows.map((row) => [String(row.snapshotNo ?? ""), !allOpen])));
   }
 
+  async function openOwnerDefaults() {
+    try {
+      const response = await fetch("/api/business-owners/rules?moduleKey=power", { cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error ?? "算力默认负责人加载失败");
+      const grouped: Record<string, BusinessOwnerValue[]> = {};
+      for (const rule of Array.isArray(data.rules) ? data.rules : []) {
+        if (rule.scopeType !== "country") continue;
+        grouped[String(rule.scopeId)] = [{ openId: String(rule.ownerOpenId), name: String(rule.ownerName) }];
+      }
+      setCountryOwnerRules(grouped);
+      setShowOwnerDefaults(true);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "算力默认负责人加载失败", "info");
+    }
+  }
+
   function renderCell(row: Row, key: string): ReactNode {
     const snapshotNo = String(row.snapshotNo ?? "");
     const serviceFeeCurrency = firstNonBlankValue(row.serviceFeeCurrency, row.defaultBillingCurrency, row.defaultRepaymentCurrency) || "USD";
     const confirmed = row.status === "已确认";
     const issued = row.invoiceStatus === "已开票";
+    if (key === "businessOwnerName") return <BusinessOwnerPicker compact entityId={snapshotNo} entityType="power_snapshot" moduleKey="power" multiple onChanged={() => void loadData(page, pageSizeRef.current)} owners={statementBusinessOwners(row)} source={String(row.businessOwnerSource ?? "")} />;
     if ((key === "invoiceStatus" && row.invoiceStatus === "无需开票") || (key === "repaymentStatus" && row.repaymentStatus === "无需回款")) {
       return <NotRequiredStatus>{key === "invoiceStatus" ? "无需开票" : "无需回款"}</NotRequiredStatus>;
     }
@@ -586,6 +624,7 @@ export function ServiceFeeStatementsPage() {
         { label: "确认状态", value: confirmed ? "已确认" : "未确认" },
         { label: "国家", value: String(row.countryCode ?? "-") },
         { label: "核销月份", value: formatValue(row.writeOffMonth, "month") || "-" },
+        { label: "负责人", value: <BusinessOwnerPicker entityId={snapshotNo} entityType="power_snapshot" moduleKey="power" multiple onChanged={() => void loadData(page, pageSizeRef.current)} owners={statementBusinessOwners(row)} source={String(row.businessOwnerSource ?? "")} /> },
         { label: "服务费币种", value: serviceFeeCurrency },
       ] },
       { title: "金额", fields: [
@@ -709,13 +748,21 @@ export function ServiceFeeStatementsPage() {
               </button>
             ))}
           </div>
+          <button
+            className={`inline-flex h-9 items-center gap-1 rounded border px-3 text-sm transition-colors ${mineOnly ? "border-info-border bg-info-soft text-primary" : "border-line bg-white text-ink-2 hover:border-primary hover:text-primary"}`}
+            onClick={() => setMineOnly((current) => !current)}
+            type="button"
+          >
+            <UserRound size={14} />只看我的
+          </button>
           <Button tone="secondary" onClick={() => { setPage(1); void loadData(1); }}><Search size={15} />查询</Button>
           <Button onClick={() => void loadData()}><RefreshCw size={15} />刷新</Button>
-          <a href={`/api/entities/service-fee-snapshots/export?${exportParams}`}>
+          <a href={`/api/service-fees/snapshots/export?${exportParams}`}>
             <Button tone="warning"><FileDown size={15} />导出 Excel</Button>
           </a>
           <div className="ml-auto flex items-center gap-2">
             <Button disabled={!rows.length} size="sm" onClick={toggleAllExpanded}>{rows.length > 0 && rows.every((row) => expanded[String(row.snapshotNo ?? "")]) ? "收起全部" : "展开全部"}</Button>
+            <Button size="sm" onClick={() => void openOwnerDefaults()}>默认负责人</Button>
             <StatementFieldSettingsButton onClick={() => setShowFieldSettings(true)} />
           </div>
           <input
@@ -810,6 +857,34 @@ export function ServiceFeeStatementsPage() {
         title="算力服务费对账单字段设置"
         visibility={fieldState.visibility}
       />
+      {showOwnerDefaults && <Modal
+        description="按国家设置默认负责人；已单独指定的账单优先。"
+        footer={<Button onClick={() => setShowOwnerDefaults(false)}>关闭</Button>}
+        onClose={() => setShowOwnerDefaults(false)}
+        title="算力默认负责人"
+        widthClass="max-w-xl"
+      >
+        <div className="divide-y divide-line-soft overflow-hidden rounded-lg border border-line-soft">
+          {[["BR", "巴西"], ["CL", "智利"], ["MX", "墨西哥"]].map(([code, label]) => <div className="flex items-center justify-between gap-4 px-3 py-3" key={code}>
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="inline-flex h-7 w-10 shrink-0 items-center justify-center rounded bg-canvas text-xs font-medium text-ink-2">{code}</span>
+              <span className="font-medium text-ink">{label}</span>
+            </div>
+            <BusinessOwnerPicker
+              compact
+              moduleKey="power"
+              onChanged={(owners) => {
+                setCountryOwnerRules((current) => ({ ...current, [code]: owners }));
+                void loadData(page, pageSizeRef.current);
+              }}
+              owners={countryOwnerRules[code] ?? []}
+              ruleScopeId={code}
+              ruleScopeType="country"
+              source="country_default"
+            />
+          </div>)}
+        </div>
+      </Modal>}
       {repaymentDraft ? (
         <Modal
           description={`${repaymentDraft.snapshotNo} · 空白的币种、未税金额、税率和含税金额按${repaymentDraft.prefillSource}补充，可修改后确认保存。`}

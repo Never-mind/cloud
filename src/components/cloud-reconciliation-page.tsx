@@ -6,7 +6,7 @@ import type { InvoiceRecognition } from "@/lib/invoice-recognition-service";
 import { updateInvoiceReviewAmounts, validateInvoiceReview } from "@/lib/invoice-review";
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Banknote, Check, ChevronDown, ChevronRight, Cloud, Download, FileText, FileUp, Pencil, Plus, RefreshCw, ScanLine, Search, Trash2, X } from "lucide-react";
+import { Banknote, Check, ChevronDown, ChevronRight, Cloud, Download, FileText, FileUp, Pencil, Plus, RefreshCw, ScanLine, Search, Trash2, UserRound, X } from "lucide-react";
 import { Button, IconButton, Input, Panel, UploadIconButton } from "./ui";
 import { EmptyState } from "./table-state";
 import { Modal } from "./modal";
@@ -33,6 +33,7 @@ import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
 import { fetchTableFilterOptions } from "@/lib/table-query-client";
 import { useWorkspaceDataRefresh } from "@/lib/workspace-events";
 import { CloudCrmInvoicesPanel } from "./cloud-crm-invoices-panel";
+import { BusinessOwnerPicker, type BusinessOwnerValue } from "./business-owner-picker";
 import { CrmInvoicePicker } from "./crm-invoice-picker";
 import { CrmInvoiceAllocationModal } from "./crm-invoice-allocation-modal";
 import { InvoiceDraftModal, type InvoiceDraftMode } from "./invoice-draft-modal";
@@ -67,6 +68,7 @@ const columns: LedgerColumn[] = [
   { key: "customer", label: "客户 / 账号", group: "基本信息", defaultVisible: true, sortable: true, filterable: true },
   { key: "account", label: "华为ID", group: "基本信息", defaultVisible: false, sortable: true, filterable: true },
   { key: "cloudReconciler", label: "华为对账人", group: "基本信息", defaultVisible: false, sortable: true, filterable: true },
+  { key: "businessOwnerName", label: "负责人", group: "基本信息", defaultVisible: true, sortable: true, filterable: true },
   { key: "supplierCurrency", label: "账单币种", group: "基本信息", defaultVisible: true, sortable: false, filterable: false },
   { key: "catalogAmount", label: "目录价", group: "金额", defaultVisible: true, sortable: true, filterable: true },
   { key: "partnerAmount", label: "伙伴结算金额", group: "金额", defaultVisible: true, sortable: true, filterable: true },
@@ -113,7 +115,7 @@ const columns: LedgerColumn[] = [
   { key: "collectionInvoice", label: "开票状态", group: "状态", defaultVisible: true, sortable: true, filterable: true },
   { key: "collected", label: "收款状态", group: "状态", defaultVisible: true, sortable: true, filterable: true },
 ];
-const mappingColumns: Array<[string, string]> = [["supplierName", "供应商"], ["undertakingUnitName", "承接单位"], ["customerName", "客户"], ["accounts", "账号"], ["reconciler", "对账人"], ["calculationLogic", "计算逻辑"], ["userDiscount", "客户折扣"]];
+const mappingColumns: Array<[string, string]> = [["supplierName", "供应商"], ["undertakingUnitName", "承接单位"], ["customerName", "客户"], ["accounts", "账号"], ["reconciler", "华为侧对接人"], ["businessOwnerName", "负责人"], ["calculationLogic", "计算逻辑"], ["userDiscount", "客户折扣"]];
 const paymentColumns: Array<[string, string]> = [
   ["period", "账期"], ["supplierName", "供应商"], ["accountCount", "账号数"],
   ["supplierPayableNetAmount", "应付未税金额"],
@@ -123,14 +125,26 @@ const paymentColumns: Array<[string, string]> = [
   ["paymentDate", "实际付款日期"], ["receivableDate", "预计付款日期"],
   ["paymentApprovalStatus", "审批状态"], ["paid", "付款状态"], ["invoiceStatus", "开票状态"], ["updatedAt", "更新时间"],
 ];
-type QueryState = { sortField: string; sortOrder: TableSortOrder; filters: Record<string, string[]> };
-const emptyQuery = (): QueryState => ({ sortField: "", sortOrder: "", filters: {} });
+type QueryState = { sortField: string; sortOrder: TableSortOrder; filters: Record<string, string[]>; mineOnly: boolean };
+const emptyQuery = (): QueryState => ({ sortField: "", sortOrder: "", filters: {}, mineOnly: false });
 
 async function requestJson<T>(url: string, init?: RequestInit) {
   const response = await fetch(url, { ...init, headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) } });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(String(data.error ?? "请求失败"));
   return data as T;
+}
+
+function rowBusinessOwners(row: Row): BusinessOwnerValue[] {
+  if (Array.isArray(row.businessOwners)) {
+    return (row.businessOwners as Array<Record<string, unknown>>).map((owner) => ({
+      openId: String(owner.ownerOpenId ?? ""),
+      name: String(owner.ownerName ?? ""),
+    })).filter((owner) => owner.openId);
+  }
+  const ids = String(row.businessOwnerOpenId ?? "").split(",").filter(Boolean);
+  const names = String(row.businessOwnerName ?? "").split("、");
+  return ids.map((openId, index) => ({ openId, name: names[index] || openId }));
 }
 
 function display(value: unknown) {
@@ -462,10 +476,21 @@ export function CloudReconciliationPage() {
     setPage(1);
   }
 
+  function cloudExportUrl(view: "ledger" | "collection") {
+    const params = new URLSearchParams({ keyword, periodFrom, periodTo });
+    appendQueryParams(params, activeQuery);
+    if (view === "collection") {
+      params.set("view", "collection");
+      if (collectionFilter === "open") params.set("collectionStatus", "open");
+    }
+    return `/api/cloud/rows/export?${params.toString()}`;
+  }
+
   function columnOptions(endpoint: string, field: string, optionKeyword: string) {
     if (tab !== "mapping" && periodError) return Promise.resolve([]);
     const extra: Record<string, string> = tab === "mapping" ? {} : { periodFrom, periodTo };
     if (endpoint === "/api/cloud/rows" && keyword.trim()) extra.listKeyword = keyword.trim();
+    if (activeQuery.mineOnly) extra.mine = "1";
     return fetchTableFilterOptions(endpoint, field, optionKeyword, extra, activeQuery.filters);
   }
 
@@ -507,7 +532,7 @@ export function CloudReconciliationPage() {
   return <div className="flex h-[calc(var(--app-viewport-height)-40px)] flex-col gap-4">
     <header className="flex flex-wrap items-start justify-between gap-3">
       <div><div className="flex items-center gap-2"><Cloud size={22} className="text-primary" /><h1 className="text-2xl font-medium text-ink">华为云业务</h1></div><p className="mt-2 text-sm text-ink-3">月度账单、服务映射、跨月收款和供应商付款</p>{tab === "reconciliation" ? <p className="mt-1 text-xs text-ink-3">确认后账单金额及明细锁定，开票、实收和相关附件仍可维护。</p> : null}</div>
-      {tab === "crm-invoices" ? null : <div className="flex flex-wrap gap-2">{tab === "reconciliation" && ledgerView === "ledger" ? <Button tone="primary" onClick={() => setRowForm({ period: singlePeriod || new Date().toISOString().slice(0, 7).replace("-", ""), batchCode: "", customer: "", account: "", cloudReconciler: "", catalogAmount: "", partnerAmount: "", voucherCustomerAmount: "", voucherSupplierAmount: "", supplierPayablePayer: "", supplierPayablePayee: "", supplierPayableNetAmount: "", supplierTaxRate: "0.16", supplierTaxAmount: "", supplierPayableTotalAmount: "", customerReceivablePayer: "", customerReceivablePayee: "", customerReceivableNetAmount: "", customerTaxRate: "", customerReceivableTaxAmount: "", customerReceivableTotalAmount: "", theoreticalGrossProfit: "", settlementGrossProfit: "", customerDiscount: "", remark: "" })}><Plus size={15} />手动新增</Button> : null}<label className="inline-flex h-9 cursor-pointer items-center gap-1 rounded border border-line bg-white px-3 text-sm text-ink-2"><FileUp size={15} />导入账单<input className="hidden" type="file" accept=".xlsx,.xls" onChange={(event) => { setImportFile(event.target.files?.[0] ?? null); setImportPeriod(singlePeriod); }} /></label><a href="/api/cloud/template"><Button type="button"><Download size={15} />下载导入模板</Button></a>{importFile ? <><label className="flex items-center gap-2 text-sm text-ink-2">导入默认账期<Input type="month" aria-label="导入默认账期" title="文件缺少账期时使用；留空沿用文件账期或当前月份" value={importPeriod} onChange={(event) => setImportPeriod(event.target.value)} /></label><Button tone="primary" disabled={busy} onClick={() => void importWorkbook()}>确认导入</Button></> : null}<Button disabled={Boolean(periodError)} onClick={() => window.open(`/api/cloud/rows/export?keyword=${encodeURIComponent(keyword)}&periodFrom=${encodeURIComponent(periodFrom)}&periodTo=${encodeURIComponent(periodTo)}`, "_blank")}><Download size={15} />导出数据</Button><Button disabled={busy} onClick={() => void syncApprovalStatus()}><RefreshCw size={15} />同步审批状态</Button></div>}
+      {tab === "crm-invoices" ? null : <div className="flex flex-wrap gap-2">{tab === "reconciliation" && ledgerView === "ledger" ? <Button tone="primary" onClick={() => setRowForm({ period: singlePeriod || new Date().toISOString().slice(0, 7).replace("-", ""), batchCode: "", customer: "", account: "", cloudReconciler: "", catalogAmount: "", partnerAmount: "", voucherCustomerAmount: "", voucherSupplierAmount: "", supplierPayablePayer: "", supplierPayablePayee: "", supplierPayableNetAmount: "", supplierTaxRate: "0.16", supplierTaxAmount: "", supplierPayableTotalAmount: "", customerReceivablePayer: "", customerReceivablePayee: "", customerReceivableNetAmount: "", customerTaxRate: "", customerReceivableTaxAmount: "", customerReceivableTotalAmount: "", theoreticalGrossProfit: "", settlementGrossProfit: "", customerDiscount: "", remark: "" })}><Plus size={15} />手动新增</Button> : null}<label className="inline-flex h-9 cursor-pointer items-center gap-1 rounded border border-line bg-white px-3 text-sm text-ink-2"><FileUp size={15} />导入账单<input className="hidden" type="file" accept=".xlsx,.xls" onChange={(event) => { setImportFile(event.target.files?.[0] ?? null); setImportPeriod(singlePeriod); }} /></label><a href="/api/cloud/template"><Button type="button"><Download size={15} />下载导入模板</Button></a>{importFile ? <><label className="flex items-center gap-2 text-sm text-ink-2">导入默认账期<Input type="month" aria-label="导入默认账期" title="文件缺少账期时使用；留空沿用文件账期或当前月份" value={importPeriod} onChange={(event) => setImportPeriod(event.target.value)} /></label><Button tone="primary" disabled={busy} onClick={() => void importWorkbook()}>确认导入</Button></> : null}<Button disabled={Boolean(periodError)} onClick={() => window.open(cloudExportUrl("ledger"), "_blank")}><Download size={15} />导出数据</Button><Button disabled={busy} onClick={() => void syncApprovalStatus()}><RefreshCw size={15} />同步审批状态</Button></div>}
     </header>
     {notice ? <div className="flex items-center justify-between border border-info-border bg-info-soft px-3 py-2 text-sm text-primary">{notice}<button type="button" title="关闭提示" onClick={() => setNotice("")}><X size={15} /></button></div> : null}
     <Panel className="flex min-h-0 flex-1 flex-col">
@@ -550,9 +575,16 @@ export function CloudReconciliationPage() {
               </button>
             </div>
           ) : null}
+          <button
+            className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition-colors ${activeQuery.mineOnly ? "border-info-border bg-info-soft text-primary" : "border-line bg-white text-ink-2 hover:border-primary hover:text-primary"}`}
+            onClick={() => updateQuery({ mineOnly: !activeQuery.mineOnly })}
+            type="button"
+          >
+            <UserRound size={13} />只看我的
+          </button>
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {ledgerView === "collection" ? (
-              <Button disabled={Boolean(periodError)} onClick={() => window.open(`/api/cloud/rows/export?keyword=${encodeURIComponent(keyword)}&periodFrom=${encodeURIComponent(periodFrom)}&periodTo=${encodeURIComponent(periodTo)}&view=collection${collectionFilter === "open" ? "&collectionStatus=open" : ""}`, "_blank")} title="按当前筛选导出收款清单">
+              <Button disabled={Boolean(periodError)} onClick={() => window.open(cloudExportUrl("collection"), "_blank")} title="按当前筛选导出收款清单">
                 <Download size={15} />导出收款清单
               </Button>
             ) : <>
@@ -577,7 +609,7 @@ export function CloudReconciliationPage() {
             </div>
           </>
         ) : (
-          <>{tab === "supplier-payments" ? <div className="mb-3 flex flex-wrap items-center gap-2 rounded border border-line-soft bg-canvas px-3 py-2"><span className="mr-2 text-sm text-ink-2">已选 {selectedPaymentIds.length} 个账期（支持跨页）</span><Button disabled={busy || selectedPaymentIds.length < 2} tone="primary" onClick={()=>setPaymentApprovalOwnerIds([...selectedPaymentIds])}><Banknote size={14}/>合并发起付款</Button><Button disabled={busy || selectedPaymentIds.length < 2} onClick={()=>setSupplierInvoiceOwnerIds([...selectedPaymentIds])}><FileText size={14}/>发票跨账期分摊</Button><Button disabled={!selectedPaymentIds.length} onClick={()=>setSelectedPaymentIds([])}>清空选择</Button><span className="text-xs text-ink-3">请选择同一供应商、付款单位和币种的账期</span></div> : null}<div className="grid min-h-0 flex-1 grid-rows-1">{tab === "mapping" ? <MappingTable rows={mappings} onEdit={setMappingForm} query={activeQuery} onQueryChange={updateQuery} loadOptions={(field, optionKeyword) => columnOptions("/api/cloud/mappings", field, optionKeyword)} /> : tab === "supplier-payments" ? <PaymentTable selectedIds={selectedPaymentIds} onSelect={togglePaymentSelection} attachmentVersion={attachmentVersion} rows={payments} onAttach={attachSupplierPaymentInvoice} onPay={(row) => setPaymentApprovalOwnerIds([String(row.id ?? "")])} onUpdate={(row) => setSupplierPaymentForm(row)} onTogglePaid={(row) => void updatePayment(row, { paid: row.paid ? 0 : 1 })} onToggleInvoice={(row) => void updatePayment(row, { invoiceStatus: row.invoiceStatus === "issued" ? "not_issued" : "issued" })} query={activeQuery} onQueryChange={updateQuery} loadOptions={(field, optionKeyword) => columnOptions("/api/cloud/supplier-payments", field, optionKeyword)} /> : <RowTable onInvoicesChanged={() => { setAttachmentVersion(value => value + 1); void load(); }} attachmentVersion={attachmentVersion} currencyTotals={currencyTotals} expanded={ledgerExpanded} onToggleExpanded={toggleLedgerRow} rows={rows} visibleColumns={ledgerFieldState.visibleColumns} onAttach={attachRow} onConfirm={confirmRow} onDelete={deleteRow} onToggleCollection={toggleCollection} onToggleInvoice={toggleInvoice} onEditRow={setRowForm} onEditCollection={(row) => setCollectionForm(amountFormDefaults(row, "collection"))} onEditInvoice={openInvoiceInfo} onIssueInvoice={(row) => setInvoiceModal({ mode: "generated", sourceId: String(row.id ?? "") })} onUploadInvoice={(row) => setInvoiceModal({ mode: "external", sourceId: String(row.id ?? "") })} query={activeQuery} onQueryChange={updateQuery} loadOptions={(field, optionKeyword) => columnOptions("/api/cloud/rows", field, optionKeyword)} />}</div></>
+          <>{tab === "supplier-payments" ? <div className="mb-3 flex flex-wrap items-center gap-2 rounded border border-line-soft bg-canvas px-3 py-2"><span className="mr-2 text-sm text-ink-2">已选 {selectedPaymentIds.length} 个账期（支持跨页）</span><Button disabled={busy || selectedPaymentIds.length < 2} tone="primary" onClick={()=>setPaymentApprovalOwnerIds([...selectedPaymentIds])}><Banknote size={14}/>合并发起付款</Button><Button disabled={busy || selectedPaymentIds.length < 2} onClick={()=>setSupplierInvoiceOwnerIds([...selectedPaymentIds])}><FileText size={14}/>发票跨账期分摊</Button><Button disabled={!selectedPaymentIds.length} onClick={()=>setSelectedPaymentIds([])}>清空选择</Button><span className="text-xs text-ink-3">请选择同一供应商、付款单位和币种的账期</span></div> : null}<div className="grid min-h-0 flex-1 grid-rows-1">{tab === "mapping" ? <MappingTable rows={mappings} onEdit={setMappingForm} onOwnersChanged={() => void load()} query={activeQuery} onQueryChange={updateQuery} loadOptions={(field, optionKeyword) => columnOptions("/api/cloud/mappings", field, optionKeyword)} /> : tab === "supplier-payments" ? <PaymentTable selectedIds={selectedPaymentIds} onSelect={togglePaymentSelection} attachmentVersion={attachmentVersion} rows={payments} onAttach={attachSupplierPaymentInvoice} onPay={(row) => setPaymentApprovalOwnerIds([String(row.id ?? "")])} onUpdate={(row) => setSupplierPaymentForm(row)} onTogglePaid={(row) => void updatePayment(row, { paid: row.paid ? 0 : 1 })} onToggleInvoice={(row) => void updatePayment(row, { invoiceStatus: row.invoiceStatus === "issued" ? "not_issued" : "issued" })} query={activeQuery} onQueryChange={updateQuery} loadOptions={(field, optionKeyword) => columnOptions("/api/cloud/supplier-payments", field, optionKeyword)} /> : <RowTable onInvoicesChanged={() => { setAttachmentVersion(value => value + 1); void load(); }} attachmentVersion={attachmentVersion} currencyTotals={currencyTotals} expanded={ledgerExpanded} onToggleExpanded={toggleLedgerRow} rows={rows} visibleColumns={ledgerFieldState.visibleColumns} onAttach={attachRow} onConfirm={confirmRow} onDelete={deleteRow} onToggleCollection={toggleCollection} onToggleInvoice={toggleInvoice} onEditRow={setRowForm} onEditCollection={(row) => setCollectionForm(amountFormDefaults(row, "collection"))} onEditInvoice={openInvoiceInfo} onIssueInvoice={(row) => setInvoiceModal({ mode: "generated", sourceId: String(row.id ?? "") })} onUploadInvoice={(row) => setInvoiceModal({ mode: "external", sourceId: String(row.id ?? "") })} query={activeQuery} onQueryChange={updateQuery} loadOptions={(field, optionKeyword) => columnOptions("/api/cloud/rows", field, optionKeyword)} />}</div></>
         )}
         <PaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(next) => { setPageSize(next); setPage(1); }} />
       </>}
@@ -630,6 +662,7 @@ export function CloudReconciliationPage() {
 
 function appendQueryParams(params: URLSearchParams, query: QueryState) {
   if (query.sortField && query.sortOrder) { params.set("sortField", query.sortField); params.set("sortOrder", query.sortOrder); }
+  if (query.mineOnly) params.set("mine", "1");
   for (const [field, values] of Object.entries(query.filters)) for (const value of values) params.append(`filter.${field}`, value);
 }
 
@@ -806,6 +839,7 @@ function RowTable({ onInvoicesChanged, attachmentVersion, currencyTotals, expand
   function cell(row: Row, key: string) {
     const cellRow = cloudRowWithAmounts(row);
     if (key === "period") return periodText(row.period);
+    if (key === "businessOwnerName") return <BusinessOwnerPicker compact entityId={String(row.id ?? "")} entityType="cloud_row" moduleKey="cloud" onChanged={onInvoicesChanged} owners={rowBusinessOwners(row)} source={String(row.businessOwnerSource ?? "")} />;
     if (key === "customer") {
       return <div className="min-w-[130px]"><div className="font-medium text-ink">{display(cellRow.customer)}</div><div className="mt-0.5 font-mono text-[11px] text-ink-3">{display(cellRow.account)}</div></div>;
     }
@@ -950,6 +984,7 @@ function CloudLedgerDetails({ onInvoicesChanged, row, attachmentVersion, onAttac
       { label: "客户名称", value: display(detailRow.customer) },
       { label: "华为ID", value: display(detailRow.account) },
       { label: "华为对账人", value: display(detailRow.cloudReconciler) },
+      { label: "负责人", value: <BusinessOwnerPicker entityId={String(detailRow.id ?? "")} entityType="cloud_row" moduleKey="cloud" onChanged={onInvoicesChanged} owners={rowBusinessOwners(detailRow)} source={String(detailRow.businessOwnerSource ?? "")} /> },
       { label: "账单币种", value: display(detailRow.supplierCurrency || "USD") },
     ] },
     { title: "金额", fields: [
@@ -1025,8 +1060,8 @@ function CloudLedgerDetails({ onInvoicesChanged, row, attachmentVersion, onAttac
   </div>;
 }
 
-function MappingTable({ rows, onEdit, query, onQueryChange, loadOptions }: { rows: Row[]; onEdit: (row: Row) => void; query: QueryState; onQueryChange: (patch: Partial<QueryState>) => void; loadOptions: (field: string, keyword: string) => Promise<TableFilterOption[]> }) {
-  return <StickyTable className="table-scroll h-full w-full overflow-auto" tableKey="cloud-mappings"><table className="w-full min-w-[1100px] border-collapse text-sm"><thead className="bg-canvas"><tr>{mappingColumns.map(([field, label]) => <th className="whitespace-nowrap border-b border-r border-line-soft px-3 py-3 text-left font-medium" key={field}><HeaderMenu field={field} label={label} query={query} onQueryChange={onQueryChange} loadOptions={loadOptions} /></th>)}<th className="whitespace-nowrap border-b border-line-soft px-3 py-3 text-left font-medium">操作</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}>{mappingColumns.map(([field]) => <td className="whitespace-nowrap border-b border-r border-line-soft px-3 py-3" key={field}>{display(row[field])}</td>)}<td className="border-b border-line-soft px-3 py-3"><IconButton icon={<Pencil size={14} />} label="修改" onClick={() => onEdit(row)} /></td></tr>)}{!rows.length ? <tr><td className="py-12 text-center text-ink-3" colSpan={mappingColumns.length + 1}><EmptyState title="暂无映射" /></td></tr> : null}</tbody></table></StickyTable>;
+function MappingTable({ rows, onEdit, onOwnersChanged, query, onQueryChange, loadOptions }: { rows: Row[]; onEdit: (row: Row) => void; onOwnersChanged: () => void; query: QueryState; onQueryChange: (patch: Partial<QueryState>) => void; loadOptions: (field: string, keyword: string) => Promise<TableFilterOption[]> }) {
+  return <StickyTable className="table-scroll h-full w-full overflow-auto" tableKey="cloud-mappings"><table className="w-full min-w-[1260px] border-collapse text-sm"><thead className="bg-canvas"><tr>{mappingColumns.map(([field, label]) => <th className="whitespace-nowrap border-b border-r border-line-soft px-3 py-3 text-left font-medium" key={field}>{field === "businessOwnerName" ? label : <HeaderMenu field={field} label={label} query={query} onQueryChange={onQueryChange} loadOptions={loadOptions} />}</th>)}<th className="whitespace-nowrap border-b border-line-soft px-3 py-3 text-left font-medium">操作</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}>{mappingColumns.map(([field]) => <td className="whitespace-nowrap border-b border-r border-line-soft px-3 py-3" key={field}>{field === "businessOwnerName" ? <BusinessOwnerPicker compact disabled={!row.id} entityId={String(row.id ?? "")} entityType="cloud_mapping" moduleKey="cloud" onChanged={onOwnersChanged} owners={rowBusinessOwners(row)} source={String(row.businessOwnerSource ?? "")} /> : display(row[field])}</td>)}<td className="border-b border-line-soft px-3 py-3"><IconButton icon={<Pencil size={14} />} label="修改" onClick={() => onEdit(row)} /></td></tr>)}{!rows.length ? <tr><td className="py-12 text-center text-ink-3" colSpan={mappingColumns.length + 1}><EmptyState title="暂无映射" /></td></tr> : null}</tbody></table></StickyTable>;
 }
 
 function PaymentTable({ selectedIds, onSelect, attachmentVersion, rows, onAttach, onPay, onUpdate, onTogglePaid, onToggleInvoice, query, onQueryChange, loadOptions }: { rows: Row[]; onAttach: (row: Row, file: File) => void; onPay: (row: Row) => void; onUpdate: (row: Row) => void; onTogglePaid: (row: Row) => void; onToggleInvoice: (row: Row) => void; query: QueryState; onQueryChange: (patch: Partial<QueryState>) => void; loadOptions: (field: string, keyword: string) => Promise<TableFilterOption[]>; attachmentVersion?: number; selectedIds: string[]; onSelect: (ids: string[], checked: boolean) => void }) {

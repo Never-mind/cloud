@@ -1,0 +1,82 @@
+CREATE TABLE IF NOT EXISTS `merge_common_feishu_employees` (
+  `internalId` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `openId` VARCHAR(64) NOT NULL COMMENT 'Feishu open_id',
+  `feishuUserId` VARCHAR(64) NULL COMMENT 'Feishu tenant user_id',
+  `unionId` VARCHAR(64) NULL COMMENT 'Feishu union_id',
+  `name` VARCHAR(255) NOT NULL COMMENT 'employee display name',
+  `enName` VARCHAR(255) NULL COMMENT 'employee English name',
+  `email` VARCHAR(255) NULL COMMENT 'enterprise email',
+  `avatarUrl` VARCHAR(1000) NULL COMMENT 'avatar url',
+  `departmentIds` TEXT NULL COMMENT 'JSON array of department ids',
+  `departmentNames` VARCHAR(500) NULL COMMENT 'department display names',
+  `source` VARCHAR(24) NOT NULL DEFAULT 'feishu' COMMENT 'feishu/system',
+  `active` TINYINT(1) NOT NULL DEFAULT 1 COMMENT 'available for new assignments',
+  `isResigned` TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'resigned in Feishu',
+  `lastSyncedAt` DATETIME NULL COMMENT 'last directory sync time',
+  `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updatedAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`openId`),
+  UNIQUE KEY `uk_common_feishu_employees_internalId` (`internalId`),
+  KEY `idx_common_feishu_employees_name` (`name`),
+  KEY `idx_common_feishu_employees_active` (`active`, `isResigned`),
+  KEY `idx_common_feishu_employees_email` (`email`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Feishu employee directory for internal owners';
+
+CREATE TABLE IF NOT EXISTS `merge_common_business_owner_defaults` (
+  `id` VARCHAR(80) NOT NULL,
+  `moduleKey` VARCHAR(24) NOT NULL COMMENT 'cloud/power/project',
+  `scopeType` VARCHAR(24) NOT NULL COMMENT 'module/country/customer/account',
+  `scopeId` VARCHAR(255) NOT NULL DEFAULT '',
+  `ownerOpenId` VARCHAR(64) NOT NULL,
+  `ownerNameSnapshot` VARCHAR(255) NOT NULL DEFAULT '',
+  `enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  `createdByUserId` VARCHAR(80) NULL,
+  `createdByName` VARCHAR(255) NULL,
+  `updatedByUserId` VARCHAR(80) NULL,
+  `updatedByName` VARCHAR(255) NULL,
+  `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updatedAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_common_business_owner_defaults_scope` (`moduleKey`, `scopeType`, `scopeId`),
+  KEY `idx_common_business_owner_defaults_owner` (`ownerOpenId`),
+  CONSTRAINT `fk_common_business_owner_defaults_employee` FOREIGN KEY (`ownerOpenId`) REFERENCES `merge_common_feishu_employees` (`openId`) ON UPDATE CASCADE ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Default internal business owners by module/scope';
+
+CREATE TABLE IF NOT EXISTS `merge_common_business_owner_assignments` (
+  `id` VARCHAR(80) NOT NULL,
+  `moduleKey` VARCHAR(24) NOT NULL COMMENT 'cloud/power/project',
+  `entityType` VARCHAR(48) NOT NULL COMMENT 'cloud_row/cloud_mapping/power_snapshot/power_contract/settlement_project',
+  `entityId` VARCHAR(255) NOT NULL,
+  `ownerOpenId` VARCHAR(64) NOT NULL,
+  `ownerNameSnapshot` VARCHAR(255) NOT NULL DEFAULT '',
+  `source` VARCHAR(32) NOT NULL DEFAULT 'manual' COMMENT 'manual/default/lead_inheritance',
+  `isPrimary` TINYINT(1) NOT NULL DEFAULT 1,
+  `createdByUserId` VARCHAR(80) NULL,
+  `createdByName` VARCHAR(255) NULL,
+  `updatedByUserId` VARCHAR(80) NULL,
+  `updatedByName` VARCHAR(255) NULL,
+  `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updatedAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_common_business_owner_assignments_owner` (`entityType`, `entityId`, `ownerOpenId`),
+  KEY `idx_common_business_owner_assignments_entity` (`entityType`, `entityId`),
+  KEY `idx_common_business_owner_assignments_owner` (`ownerOpenId`),
+  KEY `idx_common_business_owner_assignments_module` (`moduleKey`),
+  CONSTRAINT `fk_common_business_owner_assignments_employee` FOREIGN KEY (`ownerOpenId`) REFERENCES `merge_common_feishu_employees` (`openId`) ON UPDATE CASCADE ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Internal business owner assignments';
+
+CREATE TABLE IF NOT EXISTS `merge_common_business_owner_history` (
+  `id` VARCHAR(80) NOT NULL,
+  `moduleKey` VARCHAR(24) NOT NULL,
+  `entityType` VARCHAR(48) NOT NULL,
+  `entityId` VARCHAR(255) NOT NULL,
+  `beforeJson` TEXT NULL,
+  `afterJson` TEXT NULL,
+  `reason` VARCHAR(500) NULL,
+  `changedByUserId` VARCHAR(80) NULL,
+  `changedByName` VARCHAR(255) NULL,
+  `changedAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_common_business_owner_history_entity` (`entityType`, `entityId`, `changedAt`),
+  KEY `idx_common_business_owner_history_module` (`moduleKey`, `changedAt`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Business owner change history';

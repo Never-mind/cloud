@@ -1450,3 +1450,86 @@ CREATE TABLE IF NOT EXISTS merge_power_internalservicejcaudit (
  beforeState JSON NULL, afterState JSON NOT NULL, createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  KEY idx_jc_audit(componentId,createdAt)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS merge_common_feishu_employees (
+  internalId BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  openId VARCHAR(64) NOT NULL,
+  feishuUserId VARCHAR(64) NULL,
+  unionId VARCHAR(64) NULL,
+  name VARCHAR(255) NOT NULL,
+  enName VARCHAR(255) NULL,
+  email VARCHAR(255) NULL,
+  avatarUrl VARCHAR(1000) NULL,
+  departmentIds TEXT NULL,
+  departmentNames VARCHAR(500) NULL,
+  source VARCHAR(24) NOT NULL DEFAULT 'feishu',
+  active TINYINT(1) NOT NULL DEFAULT 1,
+  isResigned TINYINT(1) NOT NULL DEFAULT 0,
+  lastSyncedAt DATETIME NULL,
+  createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (openId),
+  UNIQUE KEY uk_common_feishu_employees_internalId (internalId),
+  KEY idx_common_feishu_employees_name (name),
+  KEY idx_common_feishu_employees_active (active, isResigned),
+  KEY idx_common_feishu_employees_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS merge_common_business_owner_defaults (
+  id VARCHAR(80) NOT NULL,
+  moduleKey VARCHAR(24) NOT NULL,
+  scopeType VARCHAR(24) NOT NULL,
+  scopeId VARCHAR(255) NOT NULL DEFAULT '',
+  ownerOpenId VARCHAR(64) NOT NULL,
+  ownerNameSnapshot VARCHAR(255) NOT NULL DEFAULT '',
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  createdByUserId VARCHAR(80) NULL,
+  createdByName VARCHAR(255) NULL,
+  updatedByUserId VARCHAR(80) NULL,
+  updatedByName VARCHAR(255) NULL,
+  createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_common_business_owner_defaults_scope (moduleKey, scopeType, scopeId),
+  KEY idx_common_business_owner_defaults_owner (ownerOpenId),
+  CONSTRAINT fk_common_business_owner_defaults_employee FOREIGN KEY (ownerOpenId) REFERENCES merge_common_feishu_employees (openId) ON UPDATE CASCADE ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS merge_common_business_owner_assignments (
+  id VARCHAR(80) NOT NULL,
+  moduleKey VARCHAR(24) NOT NULL,
+  entityType VARCHAR(48) NOT NULL,
+  entityId VARCHAR(255) NOT NULL,
+  ownerOpenId VARCHAR(64) NOT NULL,
+  ownerNameSnapshot VARCHAR(255) NOT NULL DEFAULT '',
+  source VARCHAR(32) NOT NULL DEFAULT 'manual',
+  isPrimary TINYINT(1) NOT NULL DEFAULT 1,
+  createdByUserId VARCHAR(80) NULL,
+  createdByName VARCHAR(255) NULL,
+  updatedByUserId VARCHAR(80) NULL,
+  updatedByName VARCHAR(255) NULL,
+  createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_common_business_owner_assignments_owner (entityType, entityId, ownerOpenId),
+  KEY idx_common_business_owner_assignments_entity (entityType, entityId),
+  KEY idx_common_business_owner_assignments_owner (ownerOpenId),
+  KEY idx_common_business_owner_assignments_module (moduleKey),
+  CONSTRAINT fk_common_business_owner_assignments_employee FOREIGN KEY (ownerOpenId) REFERENCES merge_common_feishu_employees (openId) ON UPDATE CASCADE ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS merge_common_business_owner_history (
+  id VARCHAR(80) NOT NULL,
+  moduleKey VARCHAR(24) NOT NULL,
+  entityType VARCHAR(48) NOT NULL,
+  entityId VARCHAR(255) NOT NULL,
+  beforeJson TEXT NULL,
+  afterJson TEXT NULL,
+  reason VARCHAR(500) NULL,
+  changedByUserId VARCHAR(80) NULL,
+  changedByName VARCHAR(255) NULL,
+  changedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_common_business_owner_history_entity (entityType, entityId, changedAt),
+  KEY idx_common_business_owner_history_module (moduleKey, changedAt)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

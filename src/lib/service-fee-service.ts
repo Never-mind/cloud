@@ -1,4 +1,5 @@
 import { normalizeBankSerialNo } from "./bank-serial-no";
+import * as XLSX from "xlsx";
 import { serviceFeeFinanceStatuses, serviceFeeFinanceStatusWriteSql, serviceFeeSettlementNotRequired } from "./service-fee-finance-status";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -27,6 +28,7 @@ import {
   type ServiceFeeRow,
 } from "./service-fee-workflow";
 import { buildExchangeRateMap, toPeriodMonth } from "./exchange-rate-service";
+import { attachEffectiveBusinessOwners } from "./business-owner-service";
 
 type ServiceFeeFilters = {
   keyword?: string;
@@ -992,7 +994,135 @@ export async function createServiceFeeStatementDraft({
   return { snapshotNo: finalSnapshotNo, ...calculated };
 }
 
-export async function listServiceFeeStatements(searchParams: URLSearchParams) {
+type ServiceFeeOwnerQueryOptions = {
+  currentOwnerOpenId?: string;
+};
+
+type ServiceFeeOwnerWhereOptions = ServiceFeeOwnerQueryOptions & {
+  skipBusinessOwnerName?: boolean;
+};
+
+const SERVICE_FEE_OWNER_ITEM_CUSTOMER_SQL = `(SELECT CASE
+    WHEN COUNT(DISTINCT NULLIF(items.customerId, '')) = 1 THEN MAX(NULLIF(items.customerId, ''))
+    ELSE NULL END
+  FROM servicefeesnapshotitems items
+  WHERE items.snapshotNo=servicefeesnapshots.snapshotNo)`;
+const SERVICE_FEE_OWNER_CUSTOMER_ID_SQL = `COALESCE(
+  ${SERVICE_FEE_OWNER_ITEM_CUSTOMER_SQL},
+  NULLIF(servicefeesnapshots.payerCustomerId, ''),
+  NULLIF(servicefeesnapshots.invoicePayerCustomerId, '')
+)`;
+const SERVICE_FEE_OWNER_RULE_WHERE_SQL = `ownerDefault.moduleKey='power' AND ownerDefault.enabled=1
+  AND ((ownerDefault.scopeType='customer' AND ownerDefault.scopeId=${SERVICE_FEE_OWNER_CUSTOMER_ID_SQL})
+    OR (ownerDefault.scopeType='country' AND UPPER(ownerDefault.scopeId)=UPPER(COALESCE(servicefeesnapshots.countryCode, '')))
+    OR (ownerDefault.scopeType='module' AND ownerDefault.scopeId='*'))`;
+const SERVICE_FEE_OWNER_RULE_ORDER_SQL = `CASE ownerDefault.scopeType
+    WHEN 'account' THEN 0 WHEN 'customer' THEN 1 WHEN 'country' THEN 2 ELSE 3 END,
+  ownerDefault.updatedAt DESC,ownerDefault.id`;
+const SERVICE_FEE_MANUAL_OWNER_NAMES_SQL = `(SELECT GROUP_CONCAT(
+    COALESCE(NULLIF(employee.name, ''), assignment.ownerNameSnapshot, assignment.ownerOpenId)
+    ORDER BY assignment.isPrimary DESC,assignment.createdAt,assignment.ownerOpenId
+    SEPARATOR '、')
+  FROM merge_common_business_owner_assignments assignment
+  LEFT JOIN merge_common_feishu_employees employee ON employee.openId=assignment.ownerOpenId
+  WHERE assignment.entityType='power_snapshot' AND assignment.entityId=servicefeesnapshots.snapshotNo)`;
+const SERVICE_FEE_RULE_OWNER_NAME_SQL = `(SELECT COALESCE(NULLIF(employee.name, ''), ownerDefault.ownerNameSnapshot, ownerDefault.ownerOpenId)
+  FROM merge_common_business_owner_defaults ownerDefault
+  LEFT JOIN merge_common_feishu_employees employee ON employee.openId=ownerDefault.ownerOpenId
+  WHERE ${SERVICE_FEE_OWNER_RULE_WHERE_SQL}
+  ORDER BY ${SERVICE_FEE_OWNER_RULE_ORDER_SQL}
+  LIMIT 1)`;
+const SERVICE_FEE_OWNER_NAME_SQL = `COALESCE(NULLIF(${SERVICE_FEE_MANUAL_OWNER_NAMES_SQL}, ''), ${SERVICE_FEE_RULE_OWNER_NAME_SQL}, '待分配')`;
+const SERVICE_FEE_RULE_OWNER_OPEN_ID_SQL = `(SELECT ownerDefault.ownerOpenId
+  FROM merge_common_business_owner_defaults ownerDefault
+  WHERE ${SERVICE_FEE_OWNER_RULE_WHERE_SQL}
+  ORDER BY ${SERVICE_FEE_OWNER_RULE_ORDER_SQL}
+  LIMIT 1)`;
+
+const SERVICE_FEE_STATEMENT_FILTER_EXPRESSIONS: Record<string, string> = {
+  snapshotNo: "snapshotNo",
+  writeOffMonth: formatTableDateExpression("COALESCE(writeOffMonth, startMonth, endMonth)"),
+  countryCode: "countryCode",
+  businessOwnerName: SERVICE_FEE_OWNER_NAME_SQL,
+  status: "status",
+  billingTotal: "billingTotal",
+  prepaymentTotal: "prepaymentTotal",
+  serviceFeeTotal: "serviceFeeTotal",
+  serviceFeeTotalExcludingTax: "serviceFeeTotalExcludingTax",
+  customerReceivable: "serviceFeeTotal",
+  customerReceived: "repaymentAmount",
+  customerInvoice: "invoiceAmountIncludingTax",
+  repaymentStatus: "repaymentStatus",
+  repaymentCurrency: "repaymentCurrency",
+  repaymentAmount: "repaymentAmount",
+  repaymentAmountExcludingTax: "repaymentAmountExcludingTax",
+  repaymentVatRate: "repaymentVatRate",
+  invoiceNo: "invoiceNo",
+  invoiceCurrency: "invoiceCurrency",
+  invoiceAmountExcludingTax: "invoiceAmountExcludingTax",
+  invoiceVatRate: "invoiceVatRate",
+  invoiceAmountIncludingTax: "invoiceAmountIncludingTax",
+  receivableDate: "receivableDate",
+  invoiceDate: "invoiceDate",
+  invoiceStatus: "invoiceStatus",
+  invoiceOriginalName: "invoiceOriginalName",
+  bankSerialNo: "bankSerialNo",
+};
+
+function appendServiceFeeOwnerFilters(
+  whereParts: string[],
+  params: Row,
+  searchParams: URLSearchParams,
+  options?: ServiceFeeOwnerWhereOptions,
+) {
+  const ownerNames = Array.from(new Set(
+    searchParams.getAll("filter.businessOwnerName").map((value) => value.trim()).filter(Boolean),
+  ));
+  if (!options?.skipBusinessOwnerName && ownerNames.length) {
+    params.serviceStatement_ownerNames = ownerNames;
+    whereParts.push(`(
+      EXISTS (
+        SELECT 1 FROM merge_common_business_owner_assignments assignment
+        LEFT JOIN merge_common_feishu_employees employee ON employee.openId=assignment.ownerOpenId
+        WHERE assignment.entityType='power_snapshot' AND assignment.entityId=servicefeesnapshots.snapshotNo
+          AND COALESCE(NULLIF(employee.name, ''), assignment.ownerNameSnapshot, assignment.ownerOpenId) IN (:serviceStatement_ownerNames)
+      )
+      OR (
+        NOT EXISTS (
+          SELECT 1 FROM merge_common_business_owner_assignments assignment
+          WHERE assignment.entityType='power_snapshot' AND assignment.entityId=servicefeesnapshots.snapshotNo
+        )
+        AND COALESCE(${SERVICE_FEE_RULE_OWNER_NAME_SQL}, '待分配') IN (:serviceStatement_ownerNames)
+      )
+    )`);
+  }
+  if (searchParams.get("mine") !== "1") return;
+  const openId = String(options?.currentOwnerOpenId ?? "").trim();
+  if (!openId) {
+    whereParts.push("1 = 0");
+    return;
+  }
+  params.mineOwnerOpenId = openId;
+  whereParts.push(`(
+    EXISTS (
+      SELECT 1 FROM merge_common_business_owner_assignments assignment
+      WHERE assignment.entityType='power_snapshot' AND assignment.entityId=servicefeesnapshots.snapshotNo
+        AND assignment.ownerOpenId=:mineOwnerOpenId
+    )
+    OR (
+      NOT EXISTS (
+        SELECT 1 FROM merge_common_business_owner_assignments assignment
+        WHERE assignment.entityType='power_snapshot' AND assignment.entityId=servicefeesnapshots.snapshotNo
+      )
+      AND ${SERVICE_FEE_RULE_OWNER_OPEN_ID_SQL}=:mineOwnerOpenId
+    )
+  )`);
+}
+
+function buildServiceFeeStatementWhere(
+  searchParams: URLSearchParams,
+  options?: ServiceFeeOwnerWhereOptions,
+) {
   const filters: ServiceFeeStatementFilters = {
     keyword: searchParams.get("keyword")?.trim() || "",
     writeOffMonth: searchParams.get("writeOffMonth")?.trim() || "",
@@ -1001,23 +1131,17 @@ export async function listServiceFeeStatements(searchParams: URLSearchParams) {
     invoiceStatus: searchParams.get("invoiceStatus")?.trim() || "",
     repaymentStatus: searchParams.get("repaymentStatus")?.trim() || "",
   };
-  const exportAll = searchParams.get("export") === "1";
-  const requestedPage = Math.max(1, Math.floor(Number(searchParams.get("page") ?? 1) || 1));
-  const pageSize = normalizePageSize(Number(searchParams.get("pageSize") ?? DEFAULT_PAGE_SIZE));
   const whereParts: string[] = [];
   const params: Row = {};
-  const filterExpressions: Record<string, string> = {
-    snapshotNo: "snapshotNo", writeOffMonth: formatTableDateExpression("COALESCE(writeOffMonth, startMonth, endMonth)"), countryCode: "countryCode", status: "status",
-    billingTotal: "billingTotal", prepaymentTotal: "prepaymentTotal", serviceFeeTotal: "serviceFeeTotal", serviceFeeTotalExcludingTax: "serviceFeeTotalExcludingTax",
-    customerReceivable: "serviceFeeTotal", customerReceived: "repaymentAmount", customerInvoice: "invoiceAmountIncludingTax",
-    repaymentStatus: "repaymentStatus", repaymentCurrency: "repaymentCurrency", repaymentAmount: "repaymentAmount", repaymentAmountExcludingTax: "repaymentAmountExcludingTax", repaymentVatRate: "repaymentVatRate",
-    invoiceNo: "invoiceNo", invoiceCurrency: "invoiceCurrency", invoiceAmountExcludingTax: "invoiceAmountExcludingTax", invoiceVatRate: "invoiceVatRate", invoiceAmountIncludingTax: "invoiceAmountIncludingTax",
-    receivableDate: "receivableDate", invoiceDate: "invoiceDate",
-    invoiceStatus: "invoiceStatus", invoiceOriginalName: "invoiceOriginalName", bankSerialNo: "bankSerialNo",
-  };
-  for (const [field, expression] of Object.entries(filterExpressions)) appendTableInFilter(whereParts, params, expression, field, searchParams, "serviceStatement");
+  const filterExpressions = SERVICE_FEE_STATEMENT_FILTER_EXPRESSIONS;
+  for (const [field, expression] of Object.entries(filterExpressions)) {
+    if (field === "businessOwnerName") continue;
+    appendTableInFilter(whereParts, params, expression, field, searchParams, "serviceStatement");
+  }
+  appendServiceFeeOwnerFilters(whereParts, params, searchParams, options);
   if (filters.keyword) {
-    whereParts.push(`CONCAT_WS(' ', snapshotNo, countryCode, status, ${filterExpressions.invoiceStatus}, ${filterExpressions.repaymentStatus}, invoiceOriginalName, bankSerialNo) LIKE :keyword`);
+    whereParts.push(`(CONCAT_WS(' ', snapshotNo, countryCode, status, ${filterExpressions.invoiceStatus}, ${filterExpressions.repaymentStatus}, invoiceOriginalName, bankSerialNo) LIKE :keyword
+      OR ${SERVICE_FEE_OWNER_NAME_SQL} LIKE :keyword)`);
     params.keyword = `%${filters.keyword}%`;
   }
   if (filters.writeOffMonth) {
@@ -1029,7 +1153,21 @@ export async function listServiceFeeStatements(searchParams: URLSearchParams) {
     whereParts.push(`${filterExpressions[key]} = :${key}`);
     params[key] = filters[key];
   }
-  const where = whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : "";
+  return {
+    where: whereParts.length ? `WHERE ${whereParts.join(" AND ")}` : "",
+    params,
+  };
+}
+
+export async function listServiceFeeStatements(
+  searchParams: URLSearchParams,
+  options?: ServiceFeeOwnerQueryOptions,
+) {
+  const exportAll = searchParams.get("export") === "1";
+  const requestedPage = Math.max(1, Math.floor(Number(searchParams.get("page") ?? 1) || 1));
+  const pageSize = normalizePageSize(Number(searchParams.get("pageSize") ?? DEFAULT_PAGE_SIZE));
+  const { where, params } = buildServiceFeeStatementWhere(searchParams, options);
+  const filterExpressions = SERVICE_FEE_STATEMENT_FILTER_EXPRESSIONS;
   const [{ total: totalValue }] = await queryRows<{ total: number }>(
     `SELECT COUNT(*) AS total FROM servicefeesnapshots ${where}`,
     params,
@@ -1088,66 +1226,176 @@ export async function listServiceFeeStatements(searchParams: URLSearchParams) {
   const defaultsBySnapshot = new Map<string, Row>();
   if (rows.length) {
     const snapshotNos = rows.map((row) => String(row.snapshotNo));
-      const defaults = await queryRows<Row>(
-        `
-          SELECT snapshotNo,
-            CASE WHEN COUNT(DISTINCT NULLIF(COALESCE(unit.undertakingUnitId, items.undertakingUnitId), '')) = 1
-              THEN MAX(NULLIF(COALESCE(unit.undertakingUnitId, items.undertakingUnitId), '')) ELSE NULL END AS defaultReceivingUnitId,
-            CASE WHEN COUNT(DISTINCT NULLIF(COALESCE(customer.customerId, items.customerId), '')) = 1
-              THEN MAX(NULLIF(COALESCE(customer.customerId, items.customerId), '')) ELSE NULL END AS defaultPayerCustomerId,
-            CASE WHEN COUNT(DISTINCT NULLIF(COALESCE(NULLIF(items.billingCurrency, ''), NULLIF(items.currency, ''), NULLIF(items.prepaymentCurrency, '')), '')) = 1
-              THEN MAX(NULLIF(COALESCE(NULLIF(items.billingCurrency, ''), NULLIF(items.currency, ''), NULLIF(items.prepaymentCurrency, '')), '')) ELSE NULL END AS defaultBillingCurrency,
-            CASE WHEN COUNT(DISTINCT NULLIF(COALESCE(NULLIF(items.billingCurrency, ''), NULLIF(items.prepaymentCurrency, ''), NULLIF(items.currency, '')), '')) = 1
-              THEN MAX(NULLIF(COALESCE(NULLIF(items.billingCurrency, ''), NULLIF(items.prepaymentCurrency, ''), NULLIF(items.currency, '')), '')) ELSE NULL END AS defaultRepaymentCurrency,
-            GROUP_CONCAT(DISTINCT NULLIF(COALESCE(NULLIF(unit.shortName, ''), NULLIF(unit.entityName, ''), NULLIF(unit.name, ''), NULLIF(unit.undertakingUnitCode, ''), NULLIF(items.undertakingUnitId, '')), '') ORDER BY unit.shortName SEPARATOR ', ') AS undertakingUnitName,
-            GROUP_CONCAT(DISTINCT NULLIF(COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), NULLIF(items.customerId, '')), '') ORDER BY customer.shortName SEPARATOR ', ') AS customerName
-          FROM servicefeesnapshotitems AS items
-          LEFT JOIN merge_common_undertaking_units AS unit ON unit.undertakingUnitId = items.undertakingUnitId OR unit.undertakingUnitCode = items.undertakingUnitId OR unit.entityCode = items.undertakingUnitId
-          LEFT JOIN merge_common_customers AS customer ON customer.customerId = items.customerId OR customer.customerCode = items.customerId
-          WHERE items.snapshotNo IN (:snapshotNos)
-          GROUP BY items.snapshotNo
-        `,
+    const defaults = await queryRows<Row>(
+      `
+        SELECT snapshotNo,
+          CASE WHEN COUNT(DISTINCT NULLIF(COALESCE(unit.undertakingUnitId, items.undertakingUnitId), '')) = 1
+            THEN MAX(NULLIF(COALESCE(unit.undertakingUnitId, items.undertakingUnitId), '')) ELSE NULL END AS defaultReceivingUnitId,
+          CASE WHEN COUNT(DISTINCT NULLIF(COALESCE(customer.customerId, items.customerId), '')) = 1
+            THEN MAX(NULLIF(COALESCE(customer.customerId, items.customerId), '')) ELSE NULL END AS defaultPayerCustomerId,
+          CASE WHEN COUNT(DISTINCT NULLIF(COALESCE(NULLIF(items.billingCurrency, ''), NULLIF(items.currency, ''), NULLIF(items.prepaymentCurrency, '')), '')) = 1
+            THEN MAX(NULLIF(COALESCE(NULLIF(items.billingCurrency, ''), NULLIF(items.currency, ''), NULLIF(items.prepaymentCurrency, '')), '')) ELSE NULL END AS defaultBillingCurrency,
+          CASE WHEN COUNT(DISTINCT NULLIF(COALESCE(NULLIF(items.billingCurrency, ''), NULLIF(items.prepaymentCurrency, ''), NULLIF(items.currency, '')), '')) = 1
+            THEN MAX(NULLIF(COALESCE(NULLIF(items.billingCurrency, ''), NULLIF(items.prepaymentCurrency, ''), NULLIF(items.currency, '')), '')) ELSE NULL END AS defaultRepaymentCurrency,
+          GROUP_CONCAT(DISTINCT NULLIF(COALESCE(NULLIF(unit.shortName, ''), NULLIF(unit.entityName, ''), NULLIF(unit.name, ''), NULLIF(unit.undertakingUnitCode, ''), NULLIF(items.undertakingUnitId, '')), '') ORDER BY unit.shortName SEPARATOR ', ') AS undertakingUnitName,
+          GROUP_CONCAT(DISTINCT NULLIF(COALESCE(NULLIF(customer.shortName, ''), NULLIF(customer.nameCn, ''), NULLIF(customer.name, ''), NULLIF(customer.customerCode, ''), NULLIF(items.customerId, '')), '') ORDER BY customer.shortName SEPARATOR ', ') AS customerName
+        FROM servicefeesnapshotitems AS items
+        LEFT JOIN merge_common_undertaking_units AS unit ON unit.undertakingUnitId = items.undertakingUnitId OR unit.undertakingUnitCode = items.undertakingUnitId OR unit.entityCode = items.undertakingUnitId
+        LEFT JOIN merge_common_customers AS customer ON customer.customerId = items.customerId OR customer.customerCode = items.customerId
+        WHERE items.snapshotNo IN (:snapshotNos)
+        GROUP BY items.snapshotNo
+      `,
       { snapshotNos },
     );
     defaults.forEach((row) => defaultsBySnapshot.set(String(row.snapshotNo), row));
   }
-  const registeredInvoices = await serviceFeeInvoiceEntries(rows.map(row => String(row.snapshotNo)));
+  const registeredInvoices = await serviceFeeInvoiceEntries(rows.map((row) => String(row.snapshotNo)));
   const rowsWithDefaults = rows.map((row) => ({
     ...defaultsBySnapshot.get(String(row.snapshotNo)),
     ...row,
     defaultRepaymentAmount: Number(row.serviceFeeTotal ?? 0),
-    registeredInvoices: registeredInvoices.filter(invoice => invoice.sourceId === row.snapshotNo),
+    registeredInvoices: registeredInvoices.filter((invoice) => invoice.sourceId === row.snapshotNo),
   }));
-  return { rows: await attachRepaymentPartyCodes(rowsWithDefaults), total, page, pageSize, totalPages };
+  const rowsWithParties = await attachRepaymentPartyCodes(rowsWithDefaults);
+  return {
+    rows: await attachEffectiveBusinessOwners("power", "power_snapshot", rowsWithParties, (row) => ({
+      countryCode: String((row as Record<string, unknown>).countryCode ?? "").trim(),
+      customerId: String((row as Record<string, unknown>).defaultPayerCustomerId ?? (row as Record<string, unknown>).payerCustomerId ?? (row as Record<string, unknown>).invoicePayerCustomerId ?? "").trim(),
+    })),
+    total,
+    page,
+    pageSize,
+    totalPages,
+  };
 }
 
-export async function listServiceFeeStatementFilterOptions(searchParams: URLSearchParams) {
-  const expressions: Record<string, string> = {
-    snapshotNo: "snapshotNo", writeOffMonth: formatTableDateExpression("COALESCE(writeOffMonth, startMonth, endMonth)"), countryCode: "countryCode", status: "status",
-    billingTotal: "billingTotal", prepaymentTotal: "prepaymentTotal", serviceFeeTotal: "serviceFeeTotal", serviceFeeTotalExcludingTax: "serviceFeeTotalExcludingTax",
-    customerReceivable: "serviceFeeTotal", customerReceived: "repaymentAmount", customerInvoice: "invoiceAmountIncludingTax",
-    repaymentStatus: "repaymentStatus", repaymentCurrency: "repaymentCurrency", repaymentAmount: "repaymentAmount", repaymentAmountExcludingTax: "repaymentAmountExcludingTax", repaymentVatRate: "repaymentVatRate",
-    invoiceNo: "invoiceNo", invoiceCurrency: "invoiceCurrency", invoiceAmountExcludingTax: "invoiceAmountExcludingTax", invoiceVatRate: "invoiceVatRate", invoiceAmountIncludingTax: "invoiceAmountIncludingTax",
-    receivableDate: "receivableDate", invoiceDate: "invoiceDate",
-    invoiceStatus: "invoiceStatus", invoiceOriginalName: "invoiceOriginalName", bankSerialNo: "bankSerialNo",
-  };
+export async function listServiceFeeStatementFilterOptions(
+  searchParams: URLSearchParams,
+  options?: ServiceFeeOwnerQueryOptions,
+) {
   const field = searchParams.get("field")?.trim() ?? "";
+  if (field === "businessOwnerName") {
+    const { where, params } = buildServiceFeeStatementWhere(searchParams, {
+      ...options,
+      skipBusinessOwnerName: true,
+    });
+    const candidates = await queryRows<Row>(
+      `SELECT snapshotNo,countryCode,payerCustomerId,invoicePayerCustomerId,
+              ${SERVICE_FEE_OWNER_ITEM_CUSTOMER_SQL} AS defaultPayerCustomerId
+         FROM servicefeesnapshots
+         ${where}`,
+      params,
+    );
+    const withOwners = await attachEffectiveBusinessOwners(
+      "power",
+      "power_snapshot",
+      candidates,
+      (row) => ({
+        countryCode: String(row.countryCode ?? "").trim(),
+        customerId: String(
+          row.defaultPayerCustomerId ?? row.payerCustomerId ?? row.invoicePayerCustomerId ?? "",
+        ).trim(),
+      }),
+    );
+    const optionKeyword = (searchParams.get("keyword")?.trim() ?? "").toLowerCase();
+    const counts = new Map<string, number>();
+    for (const row of withOwners) {
+      const names = new Set(
+        (Array.isArray(row.businessOwners) ? row.businessOwners : [])
+          .map((owner) => String((owner as Record<string, unknown>).ownerName ?? "").trim())
+          .filter(Boolean),
+      );
+      if (!names.size) names.add("待分配");
+      for (const name of names) {
+        if (optionKeyword && !name.toLowerCase().includes(optionKeyword)) continue;
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+    }
+    return {
+      options: [...counts.entries()]
+        .map(([value, count]) => ({ value, count }))
+        .sort((left, right) => left.value.localeCompare(right.value, "zh-CN"))
+        .slice(0, 500),
+    };
+  }
+
+  const expressions = SERVICE_FEE_STATEMENT_FILTER_EXPRESSIONS;
   const expression = expressions[field];
   if (!expression) return { options: [] as Array<{ value: string; count: number }> };
   const params: Row = {};
   const where = [`${expression} IS NOT NULL`, `TRIM(CAST(${expression} AS CHAR)) <> ''`];
   const keyword = searchParams.get("keyword")?.trim() ?? "";
-  if (keyword) { where.push(`${expression} LIKE :optionKeyword`); params.optionKeyword = `%${keyword}%`; }
-  for (const [candidateField, candidateExpression] of Object.entries(expressions)) {
-    if (candidateField === field) continue;
-    const values = searchParams.getAll(`filter.${candidateField}`).map((value) => value.trim()).filter(Boolean);
-    if (!values.length) continue;
-    const name = `serviceStatementOption_${candidateField}`;
-    where.push(`${candidateExpression} IN (:${name})`);
-    params[name] = Array.from(new Set(values));
+  if (keyword) {
+    where.push(`${expression} LIKE :optionKeyword`);
+    params.optionKeyword = `%${keyword}%`;
   }
-  const rows = await queryRows<{ value: string; count: number }>(`SELECT ${expression} AS value, COUNT(*) AS count FROM servicefeesnapshots WHERE ${where.join(" AND ")} GROUP BY ${expression} ORDER BY ${getTableFilterOptionsOrderBy(field, expression)} LIMIT 500`, params);
+  for (const [candidateField, candidateExpression] of Object.entries(expressions)) {
+    if (candidateField === field || candidateField === "businessOwnerName") continue;
+    appendTableInFilter(where, params, candidateExpression, candidateField, searchParams, "serviceStatementOption");
+  }
+  appendServiceFeeOwnerFilters(where, params, searchParams, options);
+  const rows = await queryRows<{ value: string; count: number }>(
+    `SELECT ${expression} AS value, COUNT(*) AS count
+       FROM servicefeesnapshots
+      WHERE ${where.join(" AND ")}
+      GROUP BY ${expression}
+      ORDER BY ${getTableFilterOptionsOrderBy(field, expression)}
+      LIMIT 500`,
+    params,
+  );
   return { options: rows.map((row) => ({ value: String(row.value ?? ""), count: Number(row.count ?? 0) })) };
+}
+
+export async function exportServiceFeeStatements(
+  searchParams: URLSearchParams,
+  options?: ServiceFeeOwnerQueryOptions,
+) {
+  const exportParams = new URLSearchParams(searchParams);
+  exportParams.set("export", "1");
+  exportParams.delete("page");
+  exportParams.delete("pageSize");
+  const result = await listServiceFeeStatements(exportParams, options);
+  const numberOrBlank = (value: unknown) =>
+    value === null || value === undefined || value === "" ? "" : Number(value);
+  const percentOrBlank = (value: unknown) =>
+    value === null || value === undefined || value === "" ? "" : Number((Number(value) * 100).toFixed(4));
+  const rows = result.rows.map((raw) => {
+    const row = raw as Record<string, unknown>;
+    return {
+      "对账单号": row.snapshotNo ?? "",
+      "核销月份": String(row.writeOffMonth ?? "").slice(0, 7),
+      "国家": row.countryCode ?? "",
+      "负责人": row.businessOwnerName || "待分配",
+      "确认状态": row.status ?? "",
+      "客户应收（含税）": numberOrBlank(row.serviceFeeTotal),
+      "客户应收（未税）": numberOrBlank(row.serviceFeeTotalExcludingTax),
+      "客户应收税率（%）": percentOrBlank(row.vatRate),
+      "月账单总额（含税）": numberOrBlank(row.billingTotal),
+      "预付款核销金额（含税）": numberOrBlank(row.prepaymentTotal),
+      "实例服务费合计": numberOrBlank(row.instanceServiceFeeTotal),
+      "非实例费用合计": numberOrBlank(row.feeServiceFeeTotal),
+      "承接单位": row.undertakingUnitName ?? "",
+      "客户": row.customerName ?? "",
+      "客户实收（含税）": numberOrBlank(row.repaymentAmount),
+      "实收币种": row.repaymentCurrency ?? "",
+      "客户实收（未税）": numberOrBlank(row.repaymentAmountExcludingTax),
+      "实收税率（%）": percentOrBlank(row.repaymentVatRate),
+      "实收日期": row.repaymentDate ?? "",
+      "银行流水号": row.bankSerialNo ?? "",
+      "收款状态": row.repaymentStatus ?? "",
+      "客户开票（含税）": numberOrBlank(row.invoiceAmountIncludingTax),
+      "开票币种": row.invoiceCurrency ?? "",
+      "客户开票（未税）": numberOrBlank(row.invoiceAmountExcludingTax),
+      "开票税率（%）": percentOrBlank(row.invoiceVatRate),
+      "发票号": row.invoiceNo ?? "",
+      "应收日期": row.receivableDate ?? "",
+      "开票日期": row.invoiceDate ?? "",
+      "开票状态": row.invoiceStatus ?? "",
+    };
+  });
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows), "服务费对账单");
+  return XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) as Buffer;
 }
 
 async function attachRepaymentPartyCodes(rows: Row[]) {

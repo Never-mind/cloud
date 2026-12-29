@@ -14,6 +14,7 @@ import {
 import { computeCloudSettlementGrossProfit } from "./cloud-gross-profit";
 import { appendCloudPeriodConditions } from "./cloud-period-filter";
 import { statementInvoiceEntries } from "./statement-invoice-ledger";
+import { attachEffectiveBusinessOwners } from "./business-owner-service";
 import { CLOUD_INVOICE_EDIT_FIELDS } from "./cloud-row-edit-policy";
 import { formatDisplayValue } from "./display-format";
 import type { OperationActor } from "./operation-actor";
@@ -44,6 +45,55 @@ const CLOUD_ROW_ACCOUNT_MAPPING_ID_SQL = `(SELECT a.mappingId FROM merge_cloud_m
     LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(TRIM(COALESCE(a.account, '')), ' ', ''), '\\t', ''), '，', ','), ';', ','), '；', ','), '\\r', ','), '\\n', ','))
   ) > 0
   ORDER BY a.updatedAt DESC LIMIT 1)`;
+
+const CLOUD_ROW_MAPPING_ID_SQL = `COALESCE(NULLIF(merge_cloud_rows.mappingId, ''), ${CLOUD_ROW_ACCOUNT_MAPPING_ID_SQL})`;
+const CLOUD_EFFECTIVE_OWNER_NAME_SQL = `COALESCE(
+  (SELECT COALESCE(NULLIF(employee.name, ''), assignment.ownerNameSnapshot, assignment.ownerOpenId)
+     FROM merge_common_business_owner_assignments assignment
+     LEFT JOIN merge_common_feishu_employees employee ON employee.openId=assignment.ownerOpenId
+    WHERE assignment.entityType='cloud_row' AND assignment.entityId=merge_cloud_rows.id
+    ORDER BY assignment.isPrimary DESC,assignment.createdAt,assignment.ownerOpenId
+    LIMIT 1),
+  (SELECT COALESCE(NULLIF(employee.name, ''), assignment.ownerNameSnapshot, assignment.ownerOpenId)
+     FROM merge_common_business_owner_assignments assignment
+     LEFT JOIN merge_common_feishu_employees employee ON employee.openId=assignment.ownerOpenId
+    WHERE assignment.entityType='cloud_mapping' AND assignment.entityId=${CLOUD_ROW_MAPPING_ID_SQL}
+    ORDER BY assignment.isPrimary DESC,assignment.createdAt,assignment.ownerOpenId
+    LIMIT 1),
+  (SELECT COALESCE(NULLIF(employee.name, ''), ownerDefault.ownerNameSnapshot, ownerDefault.ownerOpenId)
+     FROM merge_common_business_owner_defaults ownerDefault
+     LEFT JOIN merge_common_feishu_employees employee ON employee.openId=ownerDefault.ownerOpenId
+    WHERE ownerDefault.moduleKey='cloud' AND ownerDefault.enabled=1
+      AND ((ownerDefault.scopeType='account' AND ownerDefault.scopeId=${CLOUD_ROW_MAPPING_ID_SQL})
+        OR (ownerDefault.scopeType='customer' AND ownerDefault.scopeId=merge_cloud_rows.customerId)
+        OR (ownerDefault.scopeType='module' AND ownerDefault.scopeId='*'))
+    ORDER BY CASE ownerDefault.scopeType WHEN 'account' THEN 0 WHEN 'customer' THEN 1 WHEN 'country' THEN 2 ELSE 3 END,
+             ownerDefault.updatedAt DESC,ownerDefault.id
+    LIMIT 1),
+  '待分配'
+)`;
+const CLOUD_EFFECTIVE_OWNER_OPEN_ID_SQL = `COALESCE(
+  (SELECT assignment.ownerOpenId
+     FROM merge_common_business_owner_assignments assignment
+    WHERE assignment.entityType='cloud_row' AND assignment.entityId=merge_cloud_rows.id
+    ORDER BY assignment.isPrimary DESC,assignment.createdAt,assignment.ownerOpenId
+    LIMIT 1),
+  (SELECT assignment.ownerOpenId
+     FROM merge_common_business_owner_assignments assignment
+    WHERE assignment.entityType='cloud_mapping' AND assignment.entityId=${CLOUD_ROW_MAPPING_ID_SQL}
+    ORDER BY assignment.isPrimary DESC,assignment.createdAt,assignment.ownerOpenId
+    LIMIT 1),
+  (SELECT ownerDefault.ownerOpenId
+     FROM merge_common_business_owner_defaults ownerDefault
+    WHERE ownerDefault.moduleKey='cloud' AND ownerDefault.enabled=1
+      AND ((ownerDefault.scopeType='account' AND ownerDefault.scopeId=${CLOUD_ROW_MAPPING_ID_SQL})
+        OR (ownerDefault.scopeType='customer' AND ownerDefault.scopeId=merge_cloud_rows.customerId)
+        OR (ownerDefault.scopeType='module' AND ownerDefault.scopeId='*'))
+    ORDER BY CASE ownerDefault.scopeType WHEN 'account' THEN 0 WHEN 'customer' THEN 1 WHEN 'country' THEN 2 ELSE 3 END,
+             ownerDefault.updatedAt DESC,ownerDefault.id
+    LIMIT 1),
+  ''
+)`;
 
 /** 客户实收折合 USD；非 USD 且没有汇率时返回 NULL，不能按原币当 USD。 */
 const CLOUD_COLLECTION_USD_SQL = `(CASE
@@ -91,6 +141,7 @@ const CLOUD_ROW_FILTER_EXPRESSIONS: Record<string, string> = {
   customer: CLOUD_ROW_CUSTOMER_NAME_SQL,
   account: "account",
   owner: "owner",
+  businessOwnerName: CLOUD_EFFECTIVE_OWNER_NAME_SQL,
   cloudReconciler: "cloudReconciler",
   collectionEntity: "collectionEntity",
   supplierName: CLOUD_ROW_SUPPLIER_NAME_SQL,
@@ -476,12 +527,41 @@ function pageParams(params: URLSearchParams) {
   return { page, pageSize, offset: (page - 1) * pageSize };
 }
 
-function cloudWhere(params: URLSearchParams) {
+type CloudQueryOptions = { currentOwnerOpenId?: string };
+
+function appendCloudMineOwnerCondition(
+  conditions: string[],
+  values: Row,
+  params: URLSearchParams,
+  options?: CloudQueryOptions,
+) {
+  if (params.get("mine") !== "1") return;
+  const ownerOpenId = text(options?.currentOwnerOpenId);
+  if (!ownerOpenId) {
+    conditions.push("1 = 0");
+    return;
+  }
+  conditions.push(`${CLOUD_EFFECTIVE_OWNER_OPEN_ID_SQL} = :mineOwnerOpenId`);
+  values.mineOwnerOpenId = ownerOpenId;
+}
+
+export function buildCloudRowWhere(params: URLSearchParams, options?: CloudQueryOptions) {
   const { conditions, values } = cloudBaseWhere(params);
   for (const field of Object.keys(CLOUD_ROW_FILTER_EXPRESSIONS)) {
     appendTableInFilter(conditions, values, cloudRowFilterExpression(field), field, params, "cloudFilter");
   }
+  appendCloudMineOwnerCondition(conditions, values, params, options);
   return { where: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "", values };
+}
+
+function cloudWhere(params: URLSearchParams, options?: CloudQueryOptions) {
+  return buildCloudRowWhere(params, options);
+}
+
+export function cloudRowSortOrder(params: URLSearchParams) {
+  return getTableSort(params, Object.fromEntries(
+    Object.keys(CLOUD_ROW_FILTER_EXPRESSIONS).map((field) => [field, cloudRowFilterExpression(field)]),
+  ));
 }
 
 function cloudBaseWhere(params: URLSearchParams) {
@@ -504,7 +584,14 @@ function cloudBaseWhere(params: URLSearchParams) {
       OR EXISTS (SELECT 1 FROM merge_cloud_mappings m
         JOIN merge_common_undertaking_units u ON u.undertakingUnitId = m.undertakingUnitId OR u.undertakingUnitCode = m.undertakingUnitId OR u.entityCode = m.undertakingUnitId
         WHERE m.id = COALESCE(NULLIF(merge_cloud_rows.mappingId, ''), ${CLOUD_ROW_ACCOUNT_MAPPING_ID_SQL})
-          AND (u.shortName LIKE :keyword OR u.entityName LIKE :keyword OR u.name LIKE :keyword OR u.nameCn LIKE :keyword OR u.undertakingUnitCode LIKE :keyword)))`);
+          AND (u.shortName LIKE :keyword OR u.entityName LIKE :keyword OR u.name LIKE :keyword OR u.nameCn LIKE :keyword OR u.undertakingUnitCode LIKE :keyword))
+      OR EXISTS (SELECT 1 FROM merge_common_business_owner_assignments assignment
+        LEFT JOIN merge_common_feishu_employees employee ON employee.openId=assignment.ownerOpenId
+        WHERE assignment.moduleKey='cloud'
+          AND ((assignment.entityType='cloud_row' AND assignment.entityId=merge_cloud_rows.id)
+            OR (assignment.entityType='cloud_mapping' AND assignment.entityId=COALESCE(NULLIF(merge_cloud_rows.mappingId, ''), ${CLOUD_ROW_ACCOUNT_MAPPING_ID_SQL})))
+          AND (employee.name LIKE :keyword OR assignment.ownerNameSnapshot LIKE :keyword))
+      OR ${CLOUD_EFFECTIVE_OWNER_NAME_SQL} LIKE :keyword)`);
     values.keyword = `%${keyword}%`;
   }
   appendCloudPeriodConditions(params, conditions, values);
@@ -759,16 +846,16 @@ export async function resolveCloudRowsDisplayNames(rows: Row[]) {
   });
 }
 
-export async function listCloudRows(params: URLSearchParams) {
-  if (params.get("field")) return listCloudRowFilterOptions(params);
+export async function listCloudRows(params: URLSearchParams, options?: CloudQueryOptions) {
+  if (params.get("field")) return listCloudRowFilterOptions(params, options);
   const { page, pageSize, offset } = pageParams(params);
-  const { where, values } = cloudWhere(params);
+  const { where, values } = cloudWhere(params, options);
   // 收款视图切到「全部」时不带 collected 过滤；这两个计数始终按当前搜索/账期条件统计全部行。
   const collectionCountParams = new URLSearchParams(params);
   collectionCountParams.delete("collected");
   collectionCountParams.delete("collectionStatus");
-  const { where: collectionWhere, values: collectionValues } = cloudWhere(collectionCountParams);
-  const requestedSort = getTableSort(params, Object.fromEntries(Object.keys(CLOUD_ROW_FILTER_EXPRESSIONS).map((field) => [field, cloudRowFilterExpression(field)])));
+  const { where: collectionWhere, values: collectionValues } = cloudWhere(collectionCountParams, options);
+  const requestedSort = cloudRowSortOrder(params);
   const [count, rows, periodRows, collectionCountRows, collectionGroupRows] = await Promise.all([
     queryRowsRaw<{ total: number }>(`SELECT COUNT(*) AS total FROM merge_cloud_rows ${where}`, values),
     queryRowsRaw<Row>(`SELECT * FROM merge_cloud_rows ${where} ${requestedSort || "ORDER BY period DESC, updatedAt DESC"} LIMIT :limit OFFSET :offset`, { ...values, limit: pageSize, offset }),
@@ -883,8 +970,12 @@ export async function listCloudRows(params: URLSearchParams) {
   const mergedCurrencyTotals = [...totalsByCurrency.values()].sort((left, right) =>
     String(left.currency).localeCompare(String(right.currency)),
   );
+  const resolvedRows = await attachCloudRowApprovalStatus(await attachCloudInvoices((await resolveCloudRowsDisplayNames(rows)).map(normalizeCloudDateFields)));
   return {
-    items: await attachCloudRowApprovalStatus(await attachCloudInvoices((await resolveCloudRowsDisplayNames(rows)).map(normalizeCloudDateFields))),
+    items: await attachEffectiveBusinessOwners("cloud", "cloud_row", resolvedRows, (row) => ({
+      accountId: text(row.mappingId),
+      customerId: text(row.customerId),
+    })),
     total: Number(count[0]?.total ?? 0),
     page,
     pageSize,
@@ -950,11 +1041,12 @@ async function attachCloudRowApprovalStatus(rows: Row[]) {
   return rows;
 }
 
-async function listCloudRowFilterOptions(params: URLSearchParams) {
+async function listCloudRowFilterOptions(params: URLSearchParams, options?: CloudQueryOptions) {
   // 表头关键字只搜索本列候选值；页面搜索仍限定候选值所属的账单范围。
   const baseParams = new URLSearchParams(params);
   baseParams.set("keyword", params.get("listKeyword") ?? "");
   const base = cloudBaseWhere(baseParams);
+  appendCloudMineOwnerCondition(base.conditions, base.values, params, options);
   return listSqlFilterOptions({
     from: "merge_cloud_rows",
     expressions: Object.fromEntries(Object.keys(CLOUD_ROW_FILTER_EXPRESSIONS).map((field) => [field, cloudRowFilterExpression(field)])),
@@ -1199,7 +1291,12 @@ export async function listCloudMappings(params: URLSearchParams) {
       undertakingUnitName: undertakingUnitDisplayName ?? row.undertakingUnitName,
     }),
   );
-  return { items: rows, total: Number(count[0]?.total ?? 0), page, pageSize };
+  return {
+    items: await attachEffectiveBusinessOwners("cloud", "cloud_mapping", rows, (row) => ({ accountId: text(row.id) })),
+    total: Number(count[0]?.total ?? 0),
+    page,
+    pageSize,
+  };
 }
 
 async function listCloudMappingFilterOptions(params: URLSearchParams) {

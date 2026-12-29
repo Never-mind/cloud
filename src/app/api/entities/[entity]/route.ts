@@ -7,6 +7,7 @@ import { assertPurchaseItemPowerPricingStorage, persistPurchaseItemPowerPricing,
 import { getOperationRequestId, recordOperationLog } from "@/lib/operation-log";
 import { getPermissionDomainKey } from "@/lib/permission-definitions";
 import { describeExchangeRateWriteError, prepareExchangeRateWrite } from "@/lib/exchange-rate-service";
+import { resolveCustomerOpportunityLink } from "@/lib/customer-opportunity-link";
 
 export async function GET(request: NextRequest, context: { params: Promise<{ entity: string }> }) {
   const { entity } = await context.params;
@@ -49,11 +50,25 @@ export async function POST(request: NextRequest, context: { params: Promise<{ en
       return NextResponse.json({ error: "客户PO请通过确认操作确认，不能直接修改状态" }, { status: 400 });
     }
     const actor = await getOperationActor(request);
-    const auditedBody = entity === "exchange-rates"
+    let auditedBody = entity === "exchange-rates"
       ? { ...prepareExchangeRateWrite(body), ...operationFields(actor, "create") }
       : ["requests", "purchase-orders", "customer-pos", "quotations", "history-quotations"].includes(entity)
         ? { ...body, ...operationFields(actor, "create") }
         : body;
+    if (entity === "customer-pos") {
+      const resolved = await resolveCustomerOpportunityLink({
+        customerId: auditedBody.customerId,
+        opportunityId: auditedBody.opportunityId,
+        prospectId: auditedBody.prospectId,
+        requireWhenMultiple: true,
+      });
+      auditedBody = {
+        ...auditedBody,
+        customerId: resolved.customerId ?? auditedBody.customerId ?? null,
+        prospectId: resolved.prospectId ?? auditedBody.prospectId ?? null,
+        opportunityId: resolved.opportunityId,
+      };
+    }
     if (entity === "quotation-items") {
       const quotationId = String(auditedBody.quotationId ?? "").trim();
       if (!quotationId) {
