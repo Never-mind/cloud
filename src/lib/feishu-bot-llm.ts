@@ -61,6 +61,20 @@ export type FeishuBotLlmCloudOwnerException = {
   ownerQuery: string;
 };
 
+export type FeishuBotLlmBusinessPlan = {
+  module: "cloud" | "power" | "project";
+  operation: "assign_owner" | "set_remark";
+  ownerQuery?: string;
+  ownerExceptions?: FeishuBotLlmCloudOwnerException[];
+  remark?: string;
+  period?: string;
+  countryCode?: string;
+  customerQuery?: string;
+  accountQuery?: string;
+  projectQuery?: string;
+  excludeQueries?: string[];
+};
+
 export type FeishuBotLlmCloudBatchOperation =
   | ({ type: "receipt" } & FeishuBotLlmCloudReceiptSlots)
   | ({ type: "invoice" } & FeishuBotLlmCloudInvoiceSlots);
@@ -80,6 +94,7 @@ export type FeishuBotLlmDecision =
       ownerQuery: string;
       ownerExceptions: FeishuBotLlmCloudOwnerException[];
     })
+  | (DecisionBase & { action: "business_plan" } & FeishuBotLlmBusinessPlan)
   | (DecisionBase & { action: "cloud_batch"; operations: FeishuBotLlmCloudBatchOperation[] })
   | (DecisionBase & {
       action: "unsupported_bi_receipt_sync" | "cancel" | "help" | "unknown";
@@ -329,6 +344,59 @@ function parseCloudOwnerExceptionSlots(raw: Record<string, unknown>) {
   return { ownerQuery, ownerExceptions };
 }
 
+function parseBusinessPlanSlots(raw: Record<string, unknown>): FeishuBotLlmBusinessPlan | null {
+  const module = text(raw.module).toLowerCase();
+  if (!["cloud", "power", "project"].includes(module)) return null;
+  const operation = text(raw.operation).toLowerCase();
+  if (!["assign_owner", "set_remark"].includes(operation)) return null;
+
+  const ownerQuery = cleanText(raw.ownerQuery, 80);
+  const rawExceptions = Array.isArray(raw.ownerExceptions) ? raw.ownerExceptions : [];
+  if (rawExceptions.length > 10) return null;
+  const ownerExceptions: FeishuBotLlmCloudOwnerException[] = [];
+  for (const item of rawExceptions) {
+    const exception = objectValue(item);
+    if (!exception) return null;
+    const matchQuery = cleanText(exception.matchQuery, 120);
+    const exceptionOwnerQuery = cleanText(exception.ownerQuery, 80);
+    if (!matchQuery || !exceptionOwnerQuery) return null;
+    ownerExceptions.push({ matchQuery, ownerQuery: exceptionOwnerQuery });
+  }
+  if (operation === "assign_owner" && !ownerQuery) return null;
+
+  const rawRemark = raw.remark;
+  const remark = operation === "set_remark" ? cleanText(rawRemark, 500) : "";
+  if (operation === "set_remark" && !remark) return null;
+
+  const rawPeriod = text(raw.period);
+  const period = rawPeriod ? normalizePeriod(rawPeriod) : "";
+  if (rawPeriod && !period) return null;
+  const countryCode = text(raw.countryCode).toUpperCase();
+  if (countryCode && !/^[A-Z]{2,8}$/u.test(countryCode)) return null;
+  const rawExcludeQueries = Array.isArray(raw.excludeQueries) ? raw.excludeQueries : [];
+  if (rawExcludeQueries.length > 10) return null;
+  const excludeQueries: string[] = [];
+  for (const item of rawExcludeQueries) {
+    const query = cleanText(item, 120);
+    if (!query) return null;
+    excludeQueries.push(query);
+  }
+
+  return {
+    module: module as FeishuBotLlmBusinessPlan["module"],
+    operation: operation as FeishuBotLlmBusinessPlan["operation"],
+    ...(ownerQuery ? { ownerQuery } : {}),
+    ...(ownerExceptions.length ? { ownerExceptions } : {}),
+    ...(remark ? { remark } : {}),
+    ...(period ? { period } : {}),
+    ...(countryCode ? { countryCode } : {}),
+    ...(strictText(raw.customerQuery, 120) ? { customerQuery: strictText(raw.customerQuery, 120) as string } : {}),
+    ...(strictText(raw.accountQuery, 120) ? { accountQuery: strictText(raw.accountQuery, 120) as string } : {}),
+    ...(strictText(raw.projectQuery, 120) ? { projectQuery: strictText(raw.projectQuery, 120) as string } : {}),
+    ...(excludeQueries.length ? { excludeQueries } : {}),
+  };
+}
+
 export function parseFeishuBotLlmResponse(
   content: string,
   options: { minConfidence?: number } = {},
@@ -396,6 +464,10 @@ export function parseFeishuBotLlmResponse(
     const slots = parseCloudOwnerExceptionSlots(raw);
     return slots ? { action: "assign_cloud_owners", confidence, ...slots } : null;
   }
+  if (action === "business_plan") {
+    const slots = parseBusinessPlanSlots(raw);
+    return slots ? { action: "business_plan", confidence, ...slots } : null;
+  }
   if (action === "cloud_batch") {
     const rawOperations = Array.isArray(raw.operations) ? raw.operations : [];
     if (rawOperations.length < 2 || rawOperations.length > 20) return null;
@@ -459,6 +531,7 @@ function buildSystemPrompt(today: string) {
 - issue_cloud_invoice：把华为云某账期客户记录使用本地开票；sendFile 表示是否要求开票后把发票发给用户。
 - sync_crm_receipts_and_allocate：用户要求从 CRM/BI 拉取回款数据，并将其分摊到华为云账单实收时使用。必须提取明确月份到 periods（YYYY-MM，按时间升序）和客户名称到 customerQuery；最多 6 个连续/指定月份。系统会先同步，再只按可靠的系统建议生成待确认分摊卡片，用户点击确认后才写入。
 - assign_cloud_owners：批量设置华为云服务映射负责人。ownerQuery 是默认负责人；ownerExceptions 为例外列表，每项包含匹配客户/账号的 matchQuery 和负责人 ownerQuery。例如“除了Afore选用武立杨外，其他都填入neo”应输出 ownerQuery="neo"、ownerExceptions=[{"matchQuery":"Afore","ownerQuery":"武立杨"}]。仅当用户明确要求修改华为云负责人时使用。
+- business_plan：通用业务批量修改计划。module 为 cloud/power/project；operation 为 assign_owner/set_remark。assign_owner 提取默认负责人 ownerQuery 和例外 ownerExceptions；set_remark 提取 remark。可按需要提取 period（YYYY-MM，只用于 cloud/power）、countryCode（BR/CL/MX 等，只用于 power）、customerQuery、accountQuery、projectQuery，以及不参与修改的 excludeQueries（最多10项）。用于修改华为云、算力服务费或集采项目的负责人或备注；当用户没有要求修改数据、只是查询时不要使用。
 - cloud_batch：一条消息明确要求两项及以上华为云操作时使用；operations 只允许 receipt 和 invoice 两类。
 - unsupported_bi_receipt_sync：仅用于 CRM/BI 的其他写入操作，或缺少明确月份/客户而无法使用 sync_crm_receipts_and_allocate 的 BI 请求。绝不能把“同步回款并分摊到账单实收”误判成 update_cloud_receipt，也不能仅因为“货款到了/已收款”就选择 update_cloud_receipt。
 - cancel：取消当前操作；help：查看帮助；unknown：不是上述受支持业务指令，或信息不足无法可靠判断。
@@ -475,7 +548,7 @@ function buildSystemPrompt(today: string) {
 - 只返回一个 JSON object，不要 Markdown、解释文字或代码围栏。
 
 通用 JSON 字段（无关字段填 null 或省略）：
-{"action":"","confidence":0,"projectNo":null,"projectQuery":null,"invoiceQuery":null,"customerQuery":null,"period":null,"periods":[],"invoiceMode":null,"amount":null,"amountKind":null,"currency":null,"taxRate":null,"exchangeRate":null,"invoiceDate":null,"dueDate":null,"comment":null,"markCollected":false,"sendFile":false,"receiptDate":null,"ownerQuery":null,"ownerExceptions":[],"operations":[]}
+{"action":"","confidence":0,"projectNo":null,"projectQuery":null,"invoiceQuery":null,"customerQuery":null,"period":null,"periods":[],"invoiceMode":null,"amount":null,"amountKind":null,"currency":null,"taxRate":null,"exchangeRate":null,"invoiceDate":null,"dueDate":null,"comment":null,"markCollected":false,"sendFile":false,"receiptDate":null,"ownerQuery":null,"ownerExceptions":[],"module":null,"operation":null,"remark":null,"countryCode":null,"accountQuery":null,"excludeQueries":[],"operations":[]}
 
 华为云批处理 operations 示例：
 {"type":"receipt","period":"2026-10","customerQuery":"hengshan","markCollected":true,"receiptDate":null}

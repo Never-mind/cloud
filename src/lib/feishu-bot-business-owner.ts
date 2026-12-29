@@ -147,7 +147,7 @@ export async function resolveBotBusinessOwner(queryValue: string): Promise<Resol
   };
 }
 
-async function loadCloudMappingsWithNames() {
+export async function loadCloudMappingsWithNames() {
   return queryRows<Row>(
     `SELECT m.id,
             COALESCE(
@@ -186,6 +186,16 @@ async function loadCloudMappingsWithNames() {
   );
 }
 
+export function cloudMappingSearchText(mapping: Row) {
+  return [
+    mapping.customerName,
+    mapping.id,
+    mapping.accounts,
+    mapping.undertakingUnitName,
+    mapping.supplierName,
+  ].map((value) => text(value).toLocaleLowerCase("zh-CN")).join(" ");
+}
+
 export async function resolveCloudOwnerBulkPlan(intent: CloudOwnerBulkIntent): Promise<CloudOwnerBulkPlan> {
   const defaultOwner = await resolveBotBusinessOwner(intent.defaultOwnerQuery);
   const mappings = await loadCloudMappingsWithNames();
@@ -204,13 +214,7 @@ export async function resolveCloudOwnerBulkPlan(intent: CloudOwnerBulkIntent): P
   const assignments: CloudOwnerBulkAssignment[] = [];
   let exceptionMappings = 0;
   for (const mapping of mappings) {
-    const haystack = [
-      mapping.customerName,
-      mapping.id,
-      mapping.accounts,
-      mapping.undertakingUnitName,
-      mapping.supplierName,
-    ].map((value) => text(value).toLocaleLowerCase("zh-CN")).join(" ");
+    const haystack = cloudMappingSearchText(mapping);
     const matched = exceptions.filter((exception) =>
       exception.matchText && haystack.includes(exception.matchText.toLocaleLowerCase("zh-CN")),
     );
