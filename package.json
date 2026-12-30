@@ -88,6 +88,7 @@
     "verify:prepayment-finance": "tsx scripts/verify-prepayment-finance.ts"
   },
   "dependencies": {
+    "@larksuiteoapi/node-sdk": "1.78.0",
     "clsx": "latest",
     "exceljs": "^4.4.0",
     "fflate": "^0.8.3",

@@ -80,6 +80,12 @@
 - 用户必须具备“华为云对账”修改权限；
 - 确认时才写入，并记录操作前后值。
 
+### 跨模块回款登记（文字/图片）
+
+算力服务费、华为云和集采项目支持统一回款登记。文字可直接指定对账单号、账期/客户、项目/发票、金额、币种、回款日期和回款编号；金额可以说“按发票金额”，也可以给出明确到账金额。也可以先发送到账凭证图片，机器人会识别金额、币种、日期和回款编号，再根据下一条文字补充业务归属。
+
+所有模块都先生成确认卡片，确认后才更新；集采收入发票只允许按票面金额确认已回款，图片/描述金额与票面不一致时会阻止写入。
+
 ### 华为云多行组合操作
 
 一条私聊消息可以包含多个编号操作。机器人会先全部解析和校验，再返回一张组合确认卡片；确认后依次执行并汇总结果。例如：
@@ -104,7 +110,7 @@
 - 开票确认前只读预检；确认后才生成票号、PDF、回填对账行并把PDF发到当前飞书私聊；
 - 组合执行结果会分别列出实收和开票状态；发票已生成但发送失败时可点击“再次发送PDF”，不会重复开票。
 
-目前只开放私聊，不支持群聊和图片 OCR。
+目前只开放私聊；图片可作为回款凭证识别，暂不作为成本发票 OCR 录入。
 
 ## 飞书开放平台配置
 
@@ -133,7 +139,7 @@
 
 - 卡片回传交互 `card.action.trigger`
 
-生产请求地址：
+推荐使用官方长连接（默认开启）：在飞书开放平台把事件和卡片回调都设为“使用长连接”，应用启动后会自动连接，不需要公网回调地址。`FEISHU_BOT_LONG_CONNECTION=0` 时可回退以下 webhook 地址：
 
 ```text
 https://cloud-purchase.wanzhongtech.com/api/feishu/bot/events
@@ -154,6 +160,7 @@ https://cloud-purchase.wanzhongtech.com/api/feishu/bot/events
 
 ```env
 FEISHU_BOT_ENABLED=1
+FEISHU_BOT_LONG_CONNECTION=1
 FEISHU_BOT_VERIFY_TOKEN=<Verification Token>
 FEISHU_BOT_ENCRYPT_KEY=<Encrypt Key>
 FEISHU_BOT_APP_BASE_URL=https://cloud-purchase.wanzhongtech.com
@@ -205,9 +212,9 @@ npm run schema:feishu-bot
 2. 执行数据库迁移。
 3. 配置 `.env.local`。
 4. 执行 `npm run build`。
-5. 重启 `next start`/PM2 进程。
+5. 重启 `next start`/PM2 进程；默认会自动连接飞书长连接。
 6. 访问 `/api/system/config-status`，确认 `feishuBot` 已启用且 Token 已配置。
-7. 在飞书开放平台填写回调地址并订阅事件。
+7. 在飞书开放平台确认事件和卡片回调均为长连接，并订阅 `im.message.receive_v1`、`card.action.trigger`。
 8. 发布飞书应用版本。
 
 ## 使用流程

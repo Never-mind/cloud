@@ -109,6 +109,22 @@ import {
   answerBotInvoiceQuery,
   answerBotProjectQuery,
 } from "./feishu-bot-query-service";
+import {
+  RECEIPT_IMAGE_CONTEXT_MODE,
+  RECEIPT_REGISTRATION_ACTION_TYPE,
+  buildReceiptIntentFromImageFacts,
+  buildReceiptRegistrationConfirmationCard,
+  executeReceiptRegistrationPlan,
+  formatReceiptImageFacts,
+  formatReceiptRegistrationResult,
+  mergeReceiptImageFacts,
+  parseReceiptRegistrationIntent,
+  resolveReceiptRegistrationPlan,
+  type ReceiptImageFacts,
+  type ReceiptRegistrationIntent,
+  type ReceiptRegistrationPlan,
+} from "./feishu-bot-receipt-registration";
+import { extractReceiptImageFacts } from "./feishu-bot-receipt-image";
 
 type FeishuBotUser = OperationActor & { status: string };
 type FeishuBotMessageEvent = {
@@ -132,7 +148,7 @@ type BotActionValue = {
   rowId?: string;
 };
 
-type ConversationMode = "awaiting_file" | "awaiting_project" | "select_project";
+type ConversationMode = "awaiting_file" | "awaiting_project" | "select_project" | typeof RECEIPT_IMAGE_CONTEXT_MODE;
 
 type BotConversation = {
   id: string;
@@ -141,6 +157,7 @@ type BotConversation = {
   projectNo: string;
   pendingActionId: string;
   candidates: BotProjectMatch[];
+  receiptImageFacts?: ReceiptImageFacts;
 };
 
 export type FeishuBotWebhookResult = {
@@ -192,7 +209,10 @@ function parseCommandContent(content: string) {
   return text(parsed?.text);
 }
 
-export function parseFeishuBotCommand(content: string) {
+export function parseFeishuBotCommand(
+  content: string,
+  options: { today?: string; imageFacts?: ReceiptImageFacts } = {},
+) {
   const message = text(content);
   const cloudOwnerBulk = parseCloudOwnerBulkCommand(message);
   if (cloudOwnerBulk) {
@@ -214,10 +234,21 @@ export function parseFeishuBotCommand(content: string) {
   if (queryIntent) {
     return { kind: "bot_query" as const, intent: queryIntent, message };
   }
+  const cloudReceiptIntent = parseCloudReceiptIntent(message);
+  const prefersUnifiedReceipt = /回款编号|银行流水号|交易流水号|流水号|交易号|附言/u.test(message);
+  if (cloudReceiptIntent && !prefersUnifiedReceipt) {
+    return { kind: "cloud_receipt_action" as const, intent: cloudReceiptIntent, message };
+  }
+  const receiptRegistration = parseReceiptRegistrationIntent(message, options);
+  if (receiptRegistration) {
+    return {
+      kind: "receipt_registration_action" as const,
+      intent: receiptRegistration,
+      message,
+    };
+  }
   const projectMatch = message.match(/\b(PJ-[A-Za-z0-9-]+)\b/i);
   if (projectMatch) return { kind: "select_project" as const, projectNo: projectMatch[1].toUpperCase(), message };
-  const cloudReceiptIntent = parseCloudReceiptIntent(message);
-  if (cloudReceiptIntent) return { kind: "cloud_receipt_action" as const, intent: cloudReceiptIntent, message };
   if (/^测试|消息测试|收到吗/.test(message)) return { kind: "test" as const, message };
   if (/取消|退出录入/.test(message)) return { kind: "cancel_context" as const, message };
   if (/帮助|help|怎么用/i.test(message)) return { kind: "help" as const, message };
@@ -247,6 +278,11 @@ export type FeishuBotCommand =
   | {
       kind: "crm_receipt_allocation_action";
       intent: CrmReceiptAllocationIntent;
+      message: string;
+    }
+  | {
+      kind: "receipt_registration_action";
+      intent: ReceiptRegistrationIntent;
       message: string;
     };
 
@@ -311,6 +347,27 @@ export function buildFeishuBotLlmCommand(
       },
       message,
     };
+  }
+  if (decision.action === "register_receipt") {
+    const intent: ReceiptRegistrationIntent = {
+      module: decision.module,
+      ...(decision.snapshotNo ? { snapshotNo: decision.snapshotNo } : {}),
+      ...(decision.period ? { period: decision.period } : {}),
+      ...(decision.countryCode ? { countryCode: decision.countryCode } : {}),
+      ...(decision.customerQuery ? { customerQuery: decision.customerQuery } : {}),
+      ...(decision.accountQuery ? { accountQuery: decision.accountQuery } : {}),
+      ...(decision.batchCode ? { batchCode: decision.batchCode } : {}),
+      ...(decision.projectNo ? { projectNo: decision.projectNo } : {}),
+      ...(decision.projectQuery ? { projectQuery: decision.projectQuery } : {}),
+      ...(decision.invoiceNo ? { invoiceNo: decision.invoiceNo } : {}),
+      amountMode: decision.amountMode,
+      ...(decision.amount !== undefined ? { amount: decision.amount } : {}),
+      ...(decision.currency ? { currency: decision.currency } : {}),
+      receiptDate: decision.receiptDate || receiptDate,
+      ...(decision.bankSerialNo ? { bankSerialNo: decision.bankSerialNo } : {}),
+      message,
+    };
+    return { kind: "receipt_registration_action", intent, message };
   }
   if (decision.action === "cancel") return { kind: "cancel_context", message };
   if (decision.action === "help") return { kind: "help", message };
@@ -605,6 +662,7 @@ async function saveConversation(input: {
   projectNo?: string;
   pendingActionId?: string;
   candidates?: BotProjectMatch[];
+  receiptImageFacts?: ReceiptImageFacts;
   ttlMinutes: number;
 }) {
   const expires = new Date(Date.now() + input.ttlMinutes * 60_000);
@@ -629,7 +687,9 @@ async function saveConversation(input: {
       projectId: text(input.projectId) || null,
       projectNo: text(input.projectNo) || null,
       pendingActionId: text(input.pendingActionId) || null,
-      candidatesJson: input.candidates?.length ? JSON.stringify(input.candidates) : null,
+      candidatesJson: input.receiptImageFacts
+        ? JSON.stringify({ receiptImageFacts: input.receiptImageFacts })
+        : input.candidates?.length ? JSON.stringify(input.candidates) : null,
       expiresAt: expires,
     },
   );
@@ -670,9 +730,15 @@ async function getConversation(openId: string, chatId: string): Promise<BotConve
   const row = rows[0];
   if (!row) return null;
   const rawMode = text(row.mode);
-  const mode: ConversationMode = ["awaiting_file", "awaiting_project", "select_project"].includes(rawMode)
+  const mode: ConversationMode = ["awaiting_file", "awaiting_project", "select_project", RECEIPT_IMAGE_CONTEXT_MODE].includes(rawMode)
     ? (rawMode as ConversationMode)
     : "awaiting_file";
+  let receiptImageFacts: ReceiptImageFacts | undefined;
+  if (mode === RECEIPT_IMAGE_CONTEXT_MODE) {
+    const raw = parseJsonObject(row.candidatesJson);
+    const facts = parseJsonObject(raw?.receiptImageFacts);
+    if (facts) receiptImageFacts = facts as ReceiptImageFacts;
+  }
   return {
     id: text(row.id),
     mode,
@@ -680,6 +746,7 @@ async function getConversation(openId: string, chatId: string): Promise<BotConve
     projectNo: text(row.projectNo),
     pendingActionId: text(row.pendingActionId),
     candidates: parseConversationCandidates(row.candidatesJson),
+    ...(receiptImageFacts ? { receiptImageFacts } : {}),
   };
 }
 
@@ -792,6 +859,49 @@ async function createPendingCloudReceiptAction(input: {
   const sent = await sendFeishuCardToUser(
     input.openId,
     buildCloudReceiptConfirmationCard(input.plan, token),
+  );
+  if (!sent.ok) {
+    await execute(
+      "UPDATE merge_common_feishu_bot_actions SET status='failed',error=:error,completedAt=CURRENT_TIMESTAMP WHERE id=:id",
+      { id: actionId, error: sent.error.slice(0, 990) },
+    );
+    throw new Error(`确认卡片发送失败：${sent.error}`);
+  }
+  await setEventStatus(input.eventId, "confirmation");
+  return actionId;
+}
+
+async function createPendingReceiptRegistrationAction(input: {
+  eventId: string;
+  messageId: string;
+  openId: string;
+  chatId: string;
+  plan: ReceiptRegistrationPlan;
+  ttlMinutes: number;
+}) {
+  const actionId = randomUUID();
+  const token = randomUUID();
+  const expiresAt = new Date(Date.now() + input.ttlMinutes * 60_000);
+  await execute(
+    `INSERT INTO merge_common_feishu_bot_actions
+      (id,token,actionType,eventId,messageId,senderOpenId,chatId,status,payloadJson,expiresAt)
+     VALUES
+      (:id,:token,:actionType,:eventId,:messageId,:openId,:chatId,'needs_confirmation',:payloadJson,:expiresAt)`,
+    {
+      id: actionId,
+      token,
+      actionType: RECEIPT_REGISTRATION_ACTION_TYPE,
+      eventId: input.eventId,
+      messageId: input.messageId,
+      openId: input.openId,
+      chatId: input.chatId,
+      payloadJson: JSON.stringify(input.plan),
+      expiresAt,
+    },
+  );
+  const sent = await sendFeishuCardToUser(
+    input.openId,
+    buildReceiptRegistrationConfirmationCard(input.plan, token),
   );
   if (!sent.ok) {
     await execute(
@@ -1542,18 +1652,24 @@ async function handleTextMessageCore(input: {
   config: ReturnType<typeof getFeishuBotConfig>;
   progress?: ReturnType<typeof scheduleFeishuBotProgressFeedback>;
 }) {
-  let command: FeishuBotCommand = parseFeishuBotCommand(input.content);
+  const existingConversation = await getConversation(input.openId, input.chatId);
+  const receiptImageFacts = existingConversation?.mode === RECEIPT_IMAGE_CONTEXT_MODE
+    ? existingConversation.receiptImageFacts
+    : undefined;
+  let command: FeishuBotCommand = parseFeishuBotCommand(input.content, {
+    imageFacts: receiptImageFacts,
+  });
   if (command.kind === "test") {
     await respondText(
       input.openId,
-      "消息接收成功。机器人支持项目查询、成本发票录入、本地开票并发送PDF、华为云对账实收更新。发送“帮助”可查看示例。",
+      "消息接收成功。机器人支持业务查询、成本发票录入、本地/审批开票，以及算力、华为云、集采项目回款登记。发送“帮助”可查看示例。",
     );
     await setEventStatus(input.eventId, "completed");
     return;
   }
   if (command.kind === "help") {
     await respondText(input.openId,
-      "用法：\n1. 查询业务：可发「查询极兔巡检项目」「查一下发票 WZ-202610-0001」「查询华为云2026年10月Hengshan的开票和收款情况」「查询客户Hengshan」；\n2. 录入成本发票：先发发票文件，再回复项目名称、简称或PJ编号；也可先说「把下一张发票录到极兔2台交换机采购」；\n3. 集采开票：发送「给极兔巡检本地开一张发票，金额101 CNY」，或发送「给极兔巡检走飞书审批开票，金额101 USD」；\n4. 华为云支持多账期本地开票：例如「2026年9月至10月的Hengshan华为云使用本地开票，开票后发我」；\n5. CRM/BI 回款同步分摊：例如「从CRM同步2026年10月Hengshan的回款，并按建议分摊到账单实收」，先生成预览，确认后才写入；\n6. 华为云负责人批量设置：例如「把华为云的负责人除了Afore选用武立杨外，其他的都填入neo」，确认后才会修改；\n7. 华为云可发编号多行指令，例如：\n「帮我在华为云做以下操作\n1、2026年10月hengshan登记为已收款，金额按发票金额来\n2、2026年10月llama使用本地开票并将发票发给我」；\n8. 项目匹配到多个时回复候选序号；\n9. 所有写操作和审批发起都需要在确认卡片点击确认。",
+      "用法：\n1. 查询业务：可发「查询极兔巡检项目」「查一下发票 WZ-202610-0001」「查询华为云2026年10月Hengshan的开票和收款情况」「查询客户Hengshan」；\n2. 录入成本发票：先发发票文件，再回复项目名称、简称或PJ编号；也可先说「把下一张发票录到极兔2台交换机采购」；\n3. 集采开票：发送「给极兔巡检本地开一张发票，金额101 CNY」，或发送「给极兔巡检走飞书审批开票，金额101 USD」；\n4. 华为云支持多账期本地开票：例如「2026年9月至10月的Hengshan华为云使用本地开票，开票后发我」；\n5. CRM/BI 回款同步分摊：例如「从CRM同步2026年10月Hengshan的回款，并按建议分摊到账单实收」，先生成预览，确认后才写入；\n6. 华为云负责人批量设置：例如「把华为云的负责人除了Afore选用武立扬外，其他的都填入neo」，确认后才会修改；\n7. 华为云可发编号多行指令，例如：\n「帮我在华为云做以下操作\n1、2026年10月hengshan登记为已收款，金额按发票金额来\n2、2026年10月llama使用本地开票并将发票发给我」；\n8. 算力、华为云、集采项目回款：可发文字或到账凭证图片，再补充业务归属；例如「把算力对账单FWF-CL-USD202609改为已回款，按发票金额，回款日期2026-12-30，回款编号FBSN-CL-202609」；\n9. 项目匹配到多个时回复候选序号；\n10. 所有写操作和审批发起都需要在确认卡片点击确认。",
     );
     await setEventStatus(input.eventId, "completed");
     return;
@@ -1599,13 +1715,22 @@ async function handleTextMessageCore(input: {
   ) {
     const today = localDateInMexico();
     try {
-      const resolved = await resolveFeishuBotLlmDecision(input.content, {
+      const llmMessage = receiptImageFacts
+        ? `${input.content}\n已从图片识别到：${JSON.stringify(receiptImageFacts)}`
+        : input.content;
+      const resolved = await resolveFeishuBotLlmDecision(llmMessage, {
         today,
       });
       if (resolved) {
-        const llmCommand = enrichFeishuBotCommandWithLlm(command, resolved.decision, input.content, {
+        let llmCommand = enrichFeishuBotCommandWithLlm(command, resolved.decision, input.content, {
           today,
         });
+        if (llmCommand?.kind === "receipt_registration_action" && receiptImageFacts) {
+          llmCommand = {
+            ...llmCommand,
+            intent: mergeReceiptImageFacts(llmCommand.intent, receiptImageFacts) || llmCommand.intent,
+          };
+        }
         if (llmCommand) {
           command = llmCommand;
           console.info("[feishu-bot] 大模型意图解析", {
@@ -1621,6 +1746,43 @@ async function handleTextMessageCore(input: {
         error instanceof Error ? error.message : "未知错误",
       );
     }
+  }
+  if (command.kind === "receipt_registration_action") {
+    const modulePermission = command.intent.module === "power"
+      ? {
+          moduleKey: "service-fee-snapshots",
+          denied: "你的系统账号没有算力服务费对账单的修改权限，不能登记回款",
+        }
+      : command.intent.module === "cloud"
+        ? {
+          moduleKey: "huawei-cloud",
+          denied: "你的系统账号没有华为云对账的修改权限，不能登记回款",
+        }
+        : {
+          moduleKey: "settlement-projects",
+          denied: "你的系统账号没有集采项目结算的修改权限，不能登记回款",
+        };
+    await requireModulePermission(user, modulePermission.moduleKey, "update", modulePermission.denied);
+    await input.progress?.sendNow("已解析，正在核对回款金额、日期和对应单据，请稍候…");
+    try {
+      const plan = await resolveReceiptRegistrationPlan(command.intent);
+      await createPendingReceiptRegistrationAction({
+        eventId: input.eventId,
+        messageId: input.messageId,
+        openId: input.openId,
+        chatId: input.chatId,
+        plan,
+        ttlMinutes: input.config.actionTtlMinutes,
+      });
+      if (existingConversation?.mode === RECEIPT_IMAGE_CONTEXT_MODE) {
+        await clearConversation(input.openId, input.chatId);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "回款登记准备失败";
+      await respondText(input.openId, `回款登记未执行：${message}`);
+      await setEventStatus(input.eventId, "failed", message.slice(0, 990));
+    }
+    return;
   }
   if (command.kind === "business_plan_action") {
     await input.progress?.sendNow("已解析，正在生成修改预览，请稍候…");
@@ -1776,7 +1938,7 @@ async function handleTextMessageCore(input: {
     return;
   }
 
-  const conversation = await getConversation(input.openId, input.chatId);
+  const conversation = existingConversation;
   let shouldResolveProject = command.kind === "select_project"
     || command.kind === "project_query"
     || Boolean(conversation && ["awaiting_file", "awaiting_project", "select_project"].includes(conversation.mode));
@@ -1787,7 +1949,7 @@ async function handleTextMessageCore(input: {
   if (!shouldResolveProject) {
     await respondText(
       input.openId,
-      "我没有理解要执行的业务操作。目前支持项目查询、成本发票录入、本地开票和华为云对账实收更新。发送“帮助”可查看示例。",
+      "我没有理解要执行的业务操作。目前支持项目/客户/发票查询、成本发票录入、本地/审批开票，以及算力、华为云、集采项目回款登记。发送“帮助”可查看示例。",
     );
     await setEventStatus(input.eventId, "completed");
     return;
@@ -2281,6 +2443,89 @@ async function handleFileMessage(input: {
   });
 }
 
+async function handleImageMessage(input: {
+  eventId: string;
+  messageId: string;
+  openId: string;
+  chatId: string;
+  content: string;
+  config: ReturnType<typeof getFeishuBotConfig>;
+}) {
+  const parsed = parseJsonObject(input.content);
+  const imageKey = text(parsed?.image_key);
+  if (!imageKey) throw new Error("未能从飞书图片消息中读取 image_key");
+  await respondText(input.openId, "已收到图片，正在识别回款金额、日期和回款编号，请稍候…");
+  const resource = await downloadFeishuMessageResource(
+    input.messageId,
+    imageKey,
+    "image",
+    input.config.maxFileBytes,
+  );
+  if (!resource.bytes.length) throw new Error("下载到的图片为空");
+  if (resource.bytes.length > input.config.maxFileBytes) {
+    throw new Error(`图片超过${Math.round(input.config.maxFileBytes / 1024 / 1024)}MB限制`);
+  }
+  const today = localDateInMexico();
+  const facts = await extractReceiptImageFacts({
+    bytes: resource.bytes,
+    contentType: resource.contentType,
+    today,
+  });
+  if (!facts || (!facts.amount && !facts.receiptDate && !facts.bankSerialNo && !facts.customerQuery && !facts.projectQuery && !facts.snapshotNo)) {
+    await respondText(input.openId, "图片中没有识别到可用的回款信息。请换一张清晰的到账凭证，或直接发送文字指令。");
+    await setEventStatus(input.eventId, "completed");
+    return;
+  }
+  const intent = buildReceiptIntentFromImageFacts(facts, {
+    today,
+    message: "图片识别回款",
+  });
+  if (intent) {
+    const user = await getBotUser(input.openId);
+    if (!user) throw new Error("当前飞书账号尚未绑定Cloud业务系统账号，请先在系统中完成绑定");
+    const modulePermission = intent.module === "power"
+      ? { moduleKey: "service-fee-snapshots", denied: "你的系统账号没有算力服务费对账单的修改权限，不能登记回款" }
+      : intent.module === "cloud"
+        ? { moduleKey: "huawei-cloud", denied: "你的系统账号没有华为云对账的修改权限，不能登记回款" }
+        : { moduleKey: "settlement-projects", denied: "你的系统账号没有集采项目结算的修改权限，不能登记回款" };
+    await requireModulePermission(user, modulePermission.moduleKey, "update", modulePermission.denied);
+    await respondText(input.openId, "已识别图片信息，正在核对回款对象并生成确认卡片…");
+    try {
+      const plan = await resolveReceiptRegistrationPlan(intent);
+      await createPendingReceiptRegistrationAction({
+        eventId: input.eventId,
+        messageId: input.messageId,
+        openId: input.openId,
+        chatId: input.chatId,
+        plan,
+        ttlMinutes: input.config.actionTtlMinutes,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "图片回款登记准备失败";
+      await respondText(input.openId, `图片已识别，但回款登记未执行：${message}`);
+      await setEventStatus(input.eventId, "failed", message.slice(0, 990));
+    }
+    return;
+  }
+  await saveConversation({
+    openId: input.openId,
+    chatId: input.chatId,
+    mode: RECEIPT_IMAGE_CONTEXT_MODE,
+    receiptImageFacts: facts,
+    ttlMinutes: input.config.actionTtlMinutes,
+  });
+  const factsText = formatReceiptImageFacts(facts);
+  await respondText(
+    input.openId,
+    `已从图片识别到：\n${factsText || "部分回款信息"}\n\n请再回复一句业务归属，例如：\n` +
+    "「算力 FWF-CL-USD202609 已回款」\n" +
+    "「华为云 202609 Hengshan 已回款」\n" +
+    "「集采 项目名称或PJ编号 已回款」\n" +
+    "如需覆盖图片中的金额、日期或编号，也可以直接在回复里写明。",
+  );
+  await setEventStatus(input.eventId, "completed");
+}
+
 async function sendHuaweiCloudBatchResultCard(input: {
   openId: string;
   token: string;
@@ -2357,7 +2602,18 @@ async function processMessageEventById(id: string) {
       });
       return;
     }
-    await respondText(openId, "目前只接收文字指令和PDF/XML/OFD/Excel发票文件。");
+    if (messageType === "image") {
+      await handleImageMessage({
+        eventId: id,
+        messageId,
+        openId,
+        chatId,
+        content,
+        config,
+      });
+      return;
+    }
+    await respondText(openId, "目前支持文字指令、回款图片，以及PDF/XML/OFD/Excel发票文件。");
     await setEventStatus(id, "completed");
   } catch (error) {
     const message = error instanceof Error ? error.message : "消息处理失败";
@@ -2574,8 +2830,51 @@ async function processCardActionById(id: string) {
   const isCrmReceiptAllocationAction = text(action.actionType) === CRM_RECEIPT_ALLOCATION_ACTION_TYPE;
   const isCloudOwnerBulkAction = text(action.actionType) === CLOUD_OWNER_BULK_ACTION_TYPE;
   const isBusinessPlanAction = text(action.actionType) === BUSINESS_PLAN_ACTION_TYPE;
+  const isReceiptRegistrationAction = text(action.actionType) === RECEIPT_REGISTRATION_ACTION_TYPE;
   try {
     const user = await requireBotUser(openId);
+    if (isReceiptRegistrationAction) {
+      const plan = parseJsonObject(action.payloadJson) as ReceiptRegistrationPlan | null;
+      if (!plan || plan.actionType !== RECEIPT_REGISTRATION_ACTION_TYPE) {
+        throw new Error("待确认的回款登记计划无效");
+      }
+      if (plan.module === "power") {
+        await requireModulePermission(
+          user,
+          "service-fee-snapshots",
+          "update",
+          "你的系统账号没有算力服务费对账单的修改权限，不能登记回款",
+        );
+      } else if (plan.module === "cloud") {
+        await requireModulePermission(
+          user,
+          "huawei-cloud",
+          "update",
+          "你的系统账号没有华为云对账的修改权限，不能登记回款",
+        );
+      } else {
+        await requireModulePermission(
+          user,
+          "settlement-projects",
+          "update",
+          "你的系统账号没有集采项目结算的修改权限，不能登记回款",
+        );
+      }
+      await respondText(openId, "已确认，正在登记回款信息，完成后会在这里通知您。");
+      const result = await executeReceiptRegistrationPlan(plan, user, id);
+      await execute(
+        `UPDATE merge_common_feishu_bot_actions
+            SET status='completed',resultJson=:resultJson,error=NULL,completedAt=CURRENT_TIMESTAMP
+          WHERE id=:id`,
+        { id, resultJson: JSON.stringify(result) },
+      );
+      await execute(
+        "UPDATE merge_common_feishu_bot_events SET status='completed',error=NULL,completedAt=CURRENT_TIMESTAMP WHERE id=:eventId",
+        { eventId: text(action.eventId) },
+      );
+      await respondText(openId, formatReceiptRegistrationResult(result));
+      return;
+    }
     if (isCloudOwnerBulkAction) {
       await requireModulePermission(
         user,
@@ -3007,6 +3306,7 @@ async function processCardActionById(id: string) {
       : isCrmReceiptAllocationAction
         ? "CRM 回款分摊失败"
         : isBusinessPlanAction ? "业务修改失败"
+        : isReceiptRegistrationAction ? "回款登记失败"
           : isCloudOwnerBulkAction ? "华为云负责人修改失败"
           : isCloudBatchAction ? "华为云操作失败" : isInvoiceIssueAction ? "本地开票失败" : isCloudReceiptAction ? "华为云对账操作失败" : "成本发票录入失败";
     if (isCloudOwnerBulkAction) {
@@ -3225,6 +3525,7 @@ async function acceptCardAction(payload: Record<string, unknown>) {
     "confirm_cloud_action",
     "confirm_cloud_owner_bulk",
     "confirm_business_plan",
+    "confirm_receipt_registration",
     "confirm_cloud_batch",
     "confirm_crm_receipt_allocation",
     "confirm_local_invoice",
@@ -3245,10 +3546,13 @@ async function acceptCardAction(payload: Record<string, unknown>) {
   const isCloudReceiptAction = actionType === CLOUD_RECEIPT_ACTION_TYPE;
   const isCloudOwnerBulkAction = actionType === CLOUD_OWNER_BULK_ACTION_TYPE;
   const isBusinessPlanAction = actionType === BUSINESS_PLAN_ACTION_TYPE;
+  const isReceiptRegistrationAction = actionType === RECEIPT_REGISTRATION_ACTION_TYPE;
   const isInvoiceIssueAction = actionType === LOCAL_INVOICE_ACTION_TYPE;
   const isCloudBatchAction = actionType === HUAWEI_CLOUD_BATCH_ACTION_TYPE;
   const isCrmReceiptAllocationAction = actionType === CRM_RECEIPT_ALLOCATION_ACTION_TYPE;
-  const validTypeActions = isCrmReceiptAllocationAction
+  const validTypeActions = isReceiptRegistrationAction
+    ? ["confirm_receipt_registration", "cancel_bot_action"]
+    : isCrmReceiptAllocationAction
     ? ["confirm_crm_receipt_allocation", "cancel_bot_action"]
     : isCloudOwnerBulkAction
       ? ["confirm_cloud_owner_bulk", "cancel_bot_action"]
@@ -3368,6 +3672,8 @@ async function acceptCardAction(payload: Record<string, unknown>) {
         ? "已取消本次华为云负责人批量修改。"
         : isBusinessPlanAction
         ? "已取消本次业务批量修改。"
+        : isReceiptRegistrationAction
+        ? "已取消本次回款登记。"
         : isCloudReceiptAction
         ? "已取消本次华为云对账操作。"
         : isCloudBatchAction
@@ -3381,7 +3687,7 @@ async function acceptCardAction(payload: Record<string, unknown>) {
   let selectionJson: string | null = null;
   if (isCrmReceiptAllocationAction) {
     selectionJson = JSON.stringify({ mode: "execute" });
-  } else if (isCloudOwnerBulkAction || isBusinessPlanAction) {
+  } else if (isCloudOwnerBulkAction || isBusinessPlanAction || isReceiptRegistrationAction) {
     selectionJson = JSON.stringify({ mode: "execute" });
   } else if (isCloudReceiptAction) {
     const scope = text(value.scope) === "row" ? "row" : "all";
@@ -3412,6 +3718,8 @@ async function acceptCardAction(payload: Record<string, unknown>) {
           ? "正在更新华为云服务映射负责人，请稍候"
           : isBusinessPlanAction
           ? "正在执行批量修改，请稍候"
+          : isReceiptRegistrationAction
+          ? "正在登记回款信息，请稍候"
           : isCloudReceiptAction
           ? "正在更新华为云对账，请稍候"
           : isCloudBatchAction
@@ -3423,6 +3731,67 @@ async function acceptCardAction(payload: Record<string, unknown>) {
     },
     task: () => processCardActionById(text(record.id)),
   } satisfies FeishuBotWebhookResult;
+}
+
+async function dispatchFeishuBotPayload(
+  payload: Record<string, unknown>,
+  config: ReturnType<typeof getFeishuBotConfig>,
+): Promise<FeishuBotWebhookResult> {
+  const header = parseJsonObject(payload.header) ?? {};
+  const eventType = text(header.event_type || payload.event_type);
+  const token = header.token || payload.token;
+  if (!verifyFeishuBotToken(token, config.verificationToken)) {
+    return { status: 403, body: { error: "Verification Token校验失败" } };
+  }
+  const appId = text(header.app_id || payload.app_id);
+  if (appId && appId !== config.appId) {
+    return { status: 403, body: { error: "事件不属于当前飞书应用" } };
+  }
+  if (!verifyFeishuBotTenant(payload, feishuBotEnv("FEISHU_TENANT_KEY"))) {
+    return { status: 403, body: { error: "事件不属于允许的飞书租户" } };
+  }
+
+  if (eventType === "im.message.receive_v1") {
+    const eventId = await acceptMessageEvent(payload);
+    return {
+      status: 200,
+      body: { code: 0 },
+      task: eventId ? () => processMessageEventById(eventId) : undefined,
+    };
+  }
+  if (eventType === "card.action.trigger") {
+    return acceptCardAction(payload);
+  }
+  return { status: 200, body: { code: 0 } };
+}
+
+export async function handleFeishuBotLongConnectionEvent(
+  eventType: string,
+  data: Record<string, unknown>,
+): Promise<FeishuBotWebhookResult> {
+  const config = getFeishuBotConfig();
+  const event: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(data ?? {})) {
+    if (eventType === "card.action.trigger" && key === "token") {
+      event.token = value;
+      continue;
+    }
+    if (["schema", "app_id", "create_time", "event_id", "event_type", "tenant_key", "token"].includes(key)) continue;
+    event[key] = value;
+  }
+  const payload = {
+    schema: "2.0",
+    header: {
+      event_id: text(data.event_id) || `long-connection-${Date.now()}-${randomUUID()}`,
+      token: config.verificationToken,
+      create_time: text(data.create_time) || String(Date.now()),
+      event_type: eventType,
+      tenant_key: text(data.tenant_key),
+      app_id: text(data.app_id) || config.appId,
+    },
+    event,
+  };
+  return dispatchFeishuBotPayload(payload, config);
 }
 
 export async function handleFeishuBotWebhook(rawBody: string, headers: FeishuBotRequestHeaders): Promise<FeishuBotWebhookResult> {
@@ -3459,32 +3828,7 @@ export async function handleFeishuBotWebhook(rawBody: string, headers: FeishuBot
     return { status: 200, body: { challenge: payload.challenge } };
   }
 
-  const header = parseJsonObject(payload.header) ?? {};
-  const eventType = text(header.event_type || payload.event_type);
-  const token = header.token || payload.token;
-  if (!verifyFeishuBotToken(token, config.verificationToken)) {
-    return { status: 403, body: { error: "Verification Token校验失败" } };
-  }
-  const appId = text(header.app_id || payload.app_id);
-  if (appId && appId !== config.appId) {
-    return { status: 403, body: { error: "事件不属于当前飞书应用" } };
-  }
-  if (!verifyFeishuBotTenant(payload, feishuBotEnv("FEISHU_TENANT_KEY"))) {
-    return { status: 403, body: { error: "事件不属于允许的飞书租户" } };
-  }
-
-  if (eventType === "im.message.receive_v1") {
-    const eventId = await acceptMessageEvent(payload);
-    return {
-      status: 200,
-      body: { code: 0 },
-      task: eventId ? () => processMessageEventById(eventId) : undefined,
-    };
-  }
-  if (eventType === "card.action.trigger") {
-    return acceptCardAction(payload);
-  }
-  return { status: 200, body: { code: 0 } };
+  return dispatchFeishuBotPayload(payload, config);
 }
 
 export async function processFeishuBotPending(limit = 10) {

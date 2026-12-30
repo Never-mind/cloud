@@ -216,6 +216,45 @@ describe("feishu bot LLM response validation", () => {
       customerQuery: "Hengshan",
     });
   });
+
+  it("parses unified receipt registration intent with amount mode, date, and receipt number", () => {
+    expect(parseFeishuBotLlmResponse(JSON.stringify({
+      action: "register_receipt",
+      confidence: 0.96,
+      module: "power",
+      snapshotNo: "FWF-CL-USD202609",
+      amountMode: "invoice",
+      receiptDate: "2026-12-30",
+      bankSerialNo: "FBSN-CL-202609",
+    }))).toEqual({
+      action: "register_receipt",
+      confidence: 0.96,
+      module: "power",
+      snapshotNo: "FWF-CL-USD202609",
+      amountMode: "invoice",
+      receiptDate: "2026-12-30",
+      bankSerialNo: "FBSN-CL-202609",
+    });
+    expect(parseFeishuBotLlmResponse(JSON.stringify({
+      action: "register_receipt",
+      confidence: 0.94,
+      module: "cloud",
+      period: "2026-10",
+      customerQuery: "Hengshan",
+      amountMode: "explicit",
+      amount: 1234.56,
+      currency: "USD",
+      receiptDate: "2026-12-30",
+      bankSerialNo: "FBSN-202610",
+    }))).toMatchObject({
+      module: "cloud",
+      period: "202610",
+      customerQuery: "Hengshan",
+      amountMode: "explicit",
+      amount: 1234.56,
+      currency: "USD",
+    });
+  });
 });
 
 describe("feishu bot LLM request", () => {

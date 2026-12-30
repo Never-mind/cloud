@@ -110,9 +110,49 @@ describe("feishu bot commands", () => {
       },
     });
   });
+
+  it("recognizes a power snapshot receipt command embedded with a Markdown link", () => {
+    expect(parseFeishuBotCommand(
+      "帮我把这一条算力对账单[FWF-CL-USD202609](http://127.0.0.1:5174/finance/service-fee-snapshot-items?snapshotNo=FWF-CL-USD202609)改为已回款，回款金额按发票金额开",
+      { today: "2026-12-30" },
+    )).toMatchObject({
+      kind: "receipt_registration_action",
+      intent: {
+        module: "power",
+        snapshotNo: "FWF-CL-USD202609",
+        amountMode: "invoice",
+        receiptDate: "2026-12-30",
+      },
+    });
+  });
 });
 
 describe("feishu bot LLM command mapping", () => {
+  it("maps unified receipt registration decisions to the confirmation workflow", () => {
+    expect(buildFeishuBotLlmCommand({
+      action: "register_receipt",
+      confidence: 0.95,
+      module: "cloud",
+      period: "202610",
+      customerQuery: "Unlimit Leasing",
+      accountQuery: "账号2",
+      amountMode: "invoice",
+      receiptDate: "2026-12-30",
+      bankSerialNo: "FBSN-HW-202610",
+    }, "把华为云202610 Unlimit Leasing 改为已回款", { today: "2026-12-30" })).toMatchObject({
+      kind: "receipt_registration_action",
+      intent: {
+        module: "cloud",
+        period: "202610",
+        customerQuery: "Unlimit Leasing",
+        accountQuery: "账号2",
+        amountMode: "invoice",
+        receiptDate: "2026-12-30",
+        bankSerialNo: "FBSN-HW-202610",
+      },
+    });
+  });
+
   it("maps natural-language invoice upload instructions into the safe project flow", () => {
     expect(buildFeishuBotLlmCommand(
       {

@@ -75,6 +75,24 @@ export type FeishuBotLlmBusinessPlan = {
   excludeQueries?: string[];
 };
 
+export type FeishuBotLlmReceiptRegistration = {
+  module: "cloud" | "power" | "project";
+  snapshotNo?: string;
+  period?: string;
+  countryCode?: string;
+  customerQuery?: string;
+  accountQuery?: string;
+  batchCode?: string;
+  projectNo?: string;
+  projectQuery?: string;
+  invoiceNo?: string;
+  amountMode: "invoice" | "explicit";
+  amount?: number;
+  currency?: string;
+  receiptDate?: string;
+  bankSerialNo?: string;
+};
+
 export type FeishuBotLlmCloudBatchOperation =
   | ({ type: "receipt" } & FeishuBotLlmCloudReceiptSlots)
   | ({ type: "invoice" } & FeishuBotLlmCloudInvoiceSlots);
@@ -95,6 +113,7 @@ export type FeishuBotLlmDecision =
       ownerExceptions: FeishuBotLlmCloudOwnerException[];
     })
   | (DecisionBase & { action: "business_plan" } & FeishuBotLlmBusinessPlan)
+  | (DecisionBase & { action: "register_receipt" } & FeishuBotLlmReceiptRegistration)
   | (DecisionBase & { action: "cloud_batch"; operations: FeishuBotLlmCloudBatchOperation[] })
   | (DecisionBase & {
       action: "unsupported_bi_receipt_sync" | "cancel" | "help" | "unknown";
@@ -397,6 +416,56 @@ function parseBusinessPlanSlots(raw: Record<string, unknown>): FeishuBotLlmBusin
   };
 }
 
+function parseReceiptRegistrationSlots(raw: Record<string, unknown>): FeishuBotLlmReceiptRegistration | null {
+  const module = text(raw.module).toLowerCase();
+  if (!["cloud", "power", "project"].includes(module)) return null;
+  const amountMode = text(raw.amountMode).toLowerCase();
+  if (!["invoice", "explicit"].includes(amountMode)) return null;
+  const amount = positiveNumber(raw.amount, 1_000_000_000_000_000);
+  if (amount === null) return null;
+  if (amountMode === "explicit" && amount === undefined) return null;
+  const currency = normalizeCurrency(raw.currency);
+  if (currency === null) return null;
+  const receiptDate = normalizeDate(raw.receiptDate);
+  if (text(raw.receiptDate) && !receiptDate) return null;
+  const period = normalizePeriod(raw.period);
+  if (text(raw.period) && !period) return null;
+  const countryCode = text(raw.countryCode).toUpperCase();
+  if (countryCode && !/^[A-Z]{2,8}$/u.test(countryCode)) return null;
+  const projectNo = normalizeProjectNo(raw.projectNo);
+  if (projectNo === null) return null;
+  const snapshotNo = cleanText(raw.snapshotNo, 80).toUpperCase();
+  if (text(raw.snapshotNo) && !snapshotNo) return null;
+  const bankSerialNo = cleanText(raw.bankSerialNo, 160);
+  if (module === "power" && !snapshotNo && !(period && (countryCode || cleanText(raw.customerQuery, 120)))) return null;
+  if (
+    module === "cloud"
+    && !period
+    && !cleanText(raw.customerQuery, 120)
+    && !cleanText(raw.accountQuery, 120)
+    && !cleanText(raw.batchCode, 120)
+    && !cleanText(raw.invoiceNo, 120)
+  ) return null;
+  if (module === "project" && !projectNo && !cleanText(raw.projectQuery, 120)) return null;
+  return {
+    module: module as FeishuBotLlmReceiptRegistration["module"],
+    amountMode: amountMode as FeishuBotLlmReceiptRegistration["amountMode"],
+    ...(snapshotNo ? { snapshotNo } : {}),
+    ...(period ? { period } : {}),
+    ...(countryCode ? { countryCode } : {}),
+    ...(cleanText(raw.customerQuery, 120) ? { customerQuery: cleanText(raw.customerQuery, 120) } : {}),
+    ...(cleanText(raw.accountQuery, 120) ? { accountQuery: cleanText(raw.accountQuery, 120) } : {}),
+    ...(cleanText(raw.batchCode, 120) ? { batchCode: cleanText(raw.batchCode, 120) } : {}),
+    ...(projectNo ? { projectNo } : {}),
+    ...(cleanText(raw.projectQuery, 120) ? { projectQuery: cleanText(raw.projectQuery, 120) } : {}),
+    ...(cleanText(raw.invoiceNo, 120) ? { invoiceNo: cleanText(raw.invoiceNo, 120) } : {}),
+    ...(amount !== undefined ? { amount } : {}),
+    ...(currency ? { currency } : {}),
+    ...(receiptDate ? { receiptDate } : {}),
+    ...(bankSerialNo ? { bankSerialNo } : {}),
+  };
+}
+
 export function parseFeishuBotLlmResponse(
   content: string,
   options: { minConfidence?: number } = {},
@@ -468,6 +537,10 @@ export function parseFeishuBotLlmResponse(
     const slots = parseBusinessPlanSlots(raw);
     return slots ? { action: "business_plan", confidence, ...slots } : null;
   }
+  if (action === "register_receipt") {
+    const slots = parseReceiptRegistrationSlots(raw);
+    return slots ? { action: "register_receipt", confidence, ...slots } : null;
+  }
   if (action === "cloud_batch") {
     const rawOperations = Array.isArray(raw.operations) ? raw.operations : [];
     if (rawOperations.length < 2 || rawOperations.length > 20) return null;
@@ -532,6 +605,7 @@ function buildSystemPrompt(today: string) {
 - sync_crm_receipts_and_allocate：用户要求从 CRM/BI 拉取回款数据，并将其分摊到华为云账单实收时使用。必须提取明确月份到 periods（YYYY-MM，按时间升序）和客户名称到 customerQuery；最多 6 个连续/指定月份。系统会先同步，再只按可靠的系统建议生成待确认分摊卡片，用户点击确认后才写入。
 - assign_cloud_owners：批量设置华为云服务映射负责人。ownerQuery 是默认负责人；ownerExceptions 为例外列表，每项包含匹配客户/账号的 matchQuery 和负责人 ownerQuery。例如“除了Afore选用武立杨外，其他都填入neo”应输出 ownerQuery="neo"、ownerExceptions=[{"matchQuery":"Afore","ownerQuery":"武立杨"}]。仅当用户明确要求修改华为云负责人时使用。
 - business_plan：通用业务批量修改计划。module 为 cloud/power/project；operation 为 assign_owner/set_remark。assign_owner 提取默认负责人 ownerQuery 和例外 ownerExceptions；set_remark 提取 remark。可按需要提取 period（YYYY-MM，只用于 cloud/power）、countryCode（BR/CL/MX 等，只用于 power）、customerQuery、accountQuery、projectQuery，以及不参与修改的 excludeQueries（最多10项）。用于修改华为云、算力服务费或集采项目的负责人或备注；当用户没有要求修改数据、只是查询时不要使用。
+- register_receipt：把算力服务费对账单、华为云对账记录或集采项目收入发票登记为已回款。module 为 cloud/power/project；必须提取能定位单据的字段：power 优先 snapshotNo（从文字或 Markdown 链接的 snapshotNo 参数中提取 FWF-...），cloud 提取 period YYYY-MM 和 customerQuery/accountQuery/batchCode/invoiceNo，project 提取 projectNo 或 projectQuery，可带 invoiceNo。amountMode 为 invoice 或 explicit：用户说“按发票金额/按发票数据”用 invoice；用户描述具体到账金额用 explicit 并填 amount/currency。receiptDate 是回款日期，未说明可为 null；bankSerialNo 是回款编号/银行流水号/交易参考号。只有明确要登记已回款/已收款时才使用。
 - cloud_batch：一条消息明确要求两项及以上华为云操作时使用；operations 只允许 receipt 和 invoice 两类。
 - unsupported_bi_receipt_sync：仅用于 CRM/BI 的其他写入操作，或缺少明确月份/客户而无法使用 sync_crm_receipts_and_allocate 的 BI 请求。绝不能把“同步回款并分摊到账单实收”误判成 update_cloud_receipt，也不能仅因为“货款到了/已收款”就选择 update_cloud_receipt。
 - cancel：取消当前操作；help：查看帮助；unknown：不是上述受支持业务指令，或信息不足无法可靠判断。
@@ -548,7 +622,7 @@ function buildSystemPrompt(today: string) {
 - 只返回一个 JSON object，不要 Markdown、解释文字或代码围栏。
 
 通用 JSON 字段（无关字段填 null 或省略）：
-{"action":"","confidence":0,"projectNo":null,"projectQuery":null,"invoiceQuery":null,"customerQuery":null,"period":null,"periods":[],"invoiceMode":null,"amount":null,"amountKind":null,"currency":null,"taxRate":null,"exchangeRate":null,"invoiceDate":null,"dueDate":null,"comment":null,"markCollected":false,"sendFile":false,"receiptDate":null,"ownerQuery":null,"ownerExceptions":[],"module":null,"operation":null,"remark":null,"countryCode":null,"accountQuery":null,"excludeQueries":[],"operations":[]}
+{"action":"","confidence":0,"projectNo":null,"projectQuery":null,"invoiceQuery":null,"customerQuery":null,"period":null,"periods":[],"invoiceMode":null,"amount":null,"amountKind":null,"amountMode":null,"currency":null,"taxRate":null,"exchangeRate":null,"invoiceDate":null,"dueDate":null,"comment":null,"markCollected":false,"sendFile":false,"receiptDate":null,"ownerQuery":null,"ownerExceptions":[],"module":null,"operation":null,"remark":null,"countryCode":null,"accountQuery":null,"batchCode":null,"snapshotNo":null,"invoiceNo":null,"bankSerialNo":null,"excludeQueries":[],"operations":[]}
 
 华为云批处理 operations 示例：
 {"type":"receipt","period":"2026-10","customerQuery":"hengshan","markCollected":true,"receiptDate":null}
