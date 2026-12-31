@@ -1,10 +1,11 @@
 import { getFeishuCredentials } from "./feishu-auth-config";
+import { loadFeishuBotBundledSecrets } from "./feishu-bot-bundled-secrets";
 
 export const DEFAULT_FEISHU_BOT_APP_BASE_URL = "https://cloud-purchase.wanzhongtech.com";
-const runtimeEnv = globalThis.process?.env ?? {};
 
 export function feishuBotEnv(name: string) {
-  return String(runtimeEnv[name] ?? "").trim();
+  loadFeishuBotBundledSecrets();
+  return String(process.env[name] ?? "").trim();
 }
 
 export type FeishuBotConfig = {

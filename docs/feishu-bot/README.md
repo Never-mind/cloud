@@ -161,7 +161,8 @@ https://cloud-purchase.wanzhongtech.com/api/feishu/bot/events
 ```env
 FEISHU_BOT_ENABLED=1
 FEISHU_BOT_LONG_CONNECTION=1
-FEISHU_BOT_VERIFY_TOKEN=<Verification Token>
+FEISHU_BOT_BUNDLED_SECRETS=1
+FEISHU_BOT_VERIFY_TOKEN=
 FEISHU_BOT_ENCRYPT_KEY=<Encrypt Key>
 FEISHU_BOT_APP_BASE_URL=https://cloud-purchase.wanzhongtech.com
 FEISHU_BOT_ACTION_TTL_MINUTES=30
@@ -171,7 +172,7 @@ FEISHU_BOT_AUTO_SYNC_INTERVAL_SECONDS=60
 FEISHU_BOT_PROGRESS_FIRST_DELAY_MS=3000
 FEISHU_BOT_PROGRESS_REPEAT_DELAY_MS=20000
 FEISHU_BOT_LLM_ENABLED=1
-FEISHU_BOT_LLM_API_KEY=<DeepSeek API Key>
+FEISHU_BOT_LLM_API_KEY=
 FEISHU_BOT_LLM_BASE_URL=https://api.deepseek.com
 FEISHU_BOT_LLM_MODEL=deepseek-flash
 FEISHU_BOT_LLM_COMPLEX_MODEL=deepseek-v4-pro
@@ -182,6 +183,8 @@ FEISHU_BOT_LLM_MIN_CONFIDENCE=0.72
 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET` 继续复用飞书登录配置。
 
 DeepSeek 模型层为可选配置：
+
+仓库通过 `src/lib/feishu-bot-secrets.v1.json` 保存 AES-256-GCM 密文，使用运行环境已有的 `FEISHU_APP_SECRET` 派生密钥，启动时自动补齐 `FEISHU_BOT_VERIFY_TOKEN` 和 `FEISHU_BOT_LLM_API_KEY`。因此常规部署不需要在生产服务器手写这两个密钥；若 `.env.local` 已显式填写同名变量，则环境变量优先。
 
 - `FEISHU_BOT_LLM_API_KEY` 为空或 `FEISHU_BOT_LLM_ENABLED=0/false/off` 时，机器人继续使用原有规则解析，不影响现有功能。
 - `FEISHU_BOT_LLM_MODEL` 默认 `deepseek-flash`，对应 DeepSeek-V4.1-Flash，适合普通单步指令，延迟更低。
